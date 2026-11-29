@@ -17,6 +17,7 @@ export function RemoteInventory() {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
   const [device, setDevice] = useState('')
   const [match, setMatch] = useState('')
   const [sort, setSort] = useState('release')
@@ -41,7 +42,7 @@ export function RemoteInventory() {
   const [importBusy, setImportBusy] = useState(false)
   const [catalogRelease, setCatalogRelease] = useState('')
   const pending = useRef<AbortController | undefined>(undefined)
-  const viewKey = JSON.stringify([page, query, revision, device, match, sort, direction])
+  const viewKey = JSON.stringify([page, pageSize, query, revision, device, match, sort, direction])
   const current = loaded?.viewKey === viewKey ? loaded : undefined
   const data = current?.data
   const proposals = current?.proposals
@@ -49,7 +50,7 @@ export function RemoteInventory() {
   useEffect(() => {
     if (isPending) return
     const controller = new AbortController()
-    void remoteInventoryClient.list(page, query, controller.signal, { device, match, sort, order: direction }).then(async result => {
+    void remoteInventoryClient.list(page, query, controller.signal, { device, match, sort, order: direction, pageSize }).then(async result => {
       const suggestions = result.items.length
         ? await remoteInventoryClient.proposals(result.items.map(({ ownerId, deviceId, mediaFileId }) =>
           ({ ownerId, deviceId, mediaFileId })), controller.signal) : []
@@ -61,7 +62,7 @@ export function RemoteInventory() {
       }
     })
     return () => controller.abort()
-  }, [page, query, viewKey, device, match, sort, direction, isPending, logout])
+  }, [page, pageSize, query, viewKey, device, match, sort, direction, isPending, logout])
 
   async function action(task: (signal: AbortSignal) => Promise<void>) {
     if (pending.current) return
@@ -123,7 +124,7 @@ export function RemoteInventory() {
   const chosen = proposals?.filter(proposal => selected[keyOf(proposal.key)] && !proposal.linkedRecordingId) ?? []
   const pseudoRows = (data?.items ?? []).flatMap(item => {
     const proposal = proposals?.find(value => keyOf(value.key) === keyOf(item))
-    return proposal && pseudoSelected[keyOf(proposal.key)] && !proposal.linkedRecordingId ? [{ item, proposal }] : []
+    return proposal && pseudoSelected[keyOf(proposal.key)] ? [{ item, proposal }] : []
   })
   return <Stack spacing={2} sx={{ p: 3, minWidth: 0 }}>
     <Title title="Device inventory" />
@@ -159,6 +160,13 @@ export function RemoteInventory() {
     </Stack>}
     {data && proposals && <>
       <Typography>{data.total} files. Page {data.page}. {chosen.length} selected on this page.</Typography>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+        <Button disabled={busy || page === 1} onClick={() => { setError(''); setSelected({}); setPage(page - 1) }}>Previous</Button>
+        <Button disabled={busy || page * data.pageSize >= data.total} onClick={() => { setError(''); setSelected({}); setPage(page + 1) }}>Next</Button>
+        <TextField select label="Files per page" value={pageSize} disabled={busy} onChange={event => {
+          setPageSize(Number(event.target.value)); setPage(1); setSelected({}); setError(''); setSuccess('')
+        }}>{[25, 50, 100].map(size => <MenuItem key={size} value={size}>{size}</MenuItem>)}</TextField>
+      </Stack>
       <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         <Button disabled={busy || data.total === 0} onClick={() => {
           setSuccess('')
@@ -186,7 +194,7 @@ export function RemoteInventory() {
           })
         }}>Match selected</Button>
         <Button disabled={busy || !pseudoRows.length && !sessionStorage.getItem('trackstash.remotePseudo.pending')}
-          onClick={() => setPseudoOpen(true)}>Create pseudo release from {pseudoRows.length} selected device files</Button>
+          onClick={() => setPseudoOpen(true)}>Add {pseudoRows.length} selected device files to a pseudo release</Button>
       </Stack>
       <Box sx={{ width: '100%', overflowX: 'auto', contain: 'inline-size' }}><Table size="small" aria-label="Device inventory">
         <TableHead><TableRow><TableCell>Select</TableCell><TableCell>Track / Artist</TableCell><TableCell>Label / Release</TableCell><TableCell>Catalog Recording</TableCell><TableCell>Device / Path</TableCell></TableRow></TableHead>
@@ -206,7 +214,7 @@ export function RemoteInventory() {
                 else delete next[id]
                 return next
               })} />
-              <FormControlLabel control={<Checkbox checked={!!pseudoSelected[id]} disabled={busy || !!proposal.linkedRecordingId}
+              <FormControlLabel control={<Checkbox checked={!!pseudoSelected[id]} disabled={busy}
                 onChange={event => setPseudoSelected(current => ({ ...current, [id]: event.target.checked }))} />}
                 label={`Pseudo media ${item.mediaFileId}`} />
             </TableCell>
@@ -243,13 +251,9 @@ export function RemoteInventory() {
         })}</TableBody>
       </Table></Box>
       {!data.items.length && <Typography>No device inventory matches this search.</Typography>}
-      <Stack direction="row" spacing={1}>
-        <Button disabled={busy || page === 1} onClick={() => { setError(''); setSelected({}); setPage(page - 1) }}>Previous</Button>
-        <Button disabled={busy || page * data.pageSize >= data.total} onClick={() => { setError(''); setSelected({}); setPage(page + 1) }}>Next</Button>
-      </Stack>
     </>}
     <Dialog open={pseudoOpen} onClose={pseudoBusy ? undefined : () => setPseudoOpen(false)} fullWidth maxWidth="lg">
-      <DialogTitle>Create pseudo release for device media</DialogTitle>
+      <DialogTitle>Add device media to a pseudo release</DialogTitle>
       <DialogContent><RemotePseudoRelease rows={pseudoRows} disabled={busy} onBusy={setPseudoBusy}
         onSaved={() => { setPseudoSelected({}); setRevision(value => value + 1) }} />
         <Button disabled={pseudoBusy} onClick={() => setPseudoOpen(false)}>Close pseudo release</Button>

@@ -57,7 +57,7 @@ internal static class TrackEndpoints
     }
 
     private static ReleaseCreditResponse Credit(ReleaseContributorDetail c) => new(c.ArtistId, c.ArtistName, c.CreditedName, c.Role, c.Position, c.IdentityStatus);
-    private static ReleaseReferenceResponse Reference(ReleaseReferenceDetail r) => new(r.Source, r.ExternalId, r.IsPrimary);
+    private static ReleaseReferenceResponse Reference(ReleaseReferenceDetail r) => new(r.Source, r.ExternalId, r.IsPrimary, r.ExternalLinks);
 
     private static async Task<IResult> List(HttpContext context, ITrackService service, CancellationToken ct)
     {

@@ -2,6 +2,54 @@ import { expect, test } from '@playwright/test'
 
 const key = 'test-only-browser-key-not-a-production-secret'
 
+for (const resource of ['recordings', 'releases'] as const) {
+  test(`${resource} applied SonoVault links appear in the header and survive reload`, async ({ page }) => {
+    const id = resource === 'recordings' ? 'release-recording-0' : 'release-fixture'
+    const url = resource === 'recordings' ? 'https://open.spotify.com/track/abc' : 'https://www.discogs.com/release/99'
+    const externalLinks = [{ source: resource === 'recordings' ? 'spotify' : 'discogs', externalId: 'abc', url }]
+    const candidate = { providerId: 'sonovault', candidateId: '7', editionId: null,
+      match: { basis: 'ExternalReference', explanation: 'Selected identity', conflicts: [] },
+      metadata: { externalLinks }, evidence: [] }
+    let applied = false
+    await page.route(`**/api/v1/${resource}/${id}`, async route => {
+      const response = await route.fetch()
+      const data = await response.json()
+      if (applied) data.externalReferences = [{ source: 'sonovault', externalId: '7', isPrimary: false, externalLinks }]
+      await route.fulfill({ response, json: data })
+    })
+    await page.route(`**/api/v1/${resource}/${id}/enrichment/sonovault`, route => route.fulfill({ json: {
+      providerId: 'sonovault', query: { catalogVersion: 'v1', artistNames: [] }, candidates: [candidate], warnings: [],
+    } }))
+    await page.route(`**/api/v1/${resource}/${id}/enrichment/sonovault/reviews`, route => route.fulfill({
+      status: 201, headers: { ETag: '"review-version"' }, json: {
+        id: 'links-review', version: 'review-version', candidate,
+        fields: [{ field: 'ExternalLinks', current: [], proposed: externalLinks }], warnings: [],
+      },
+    }))
+    if (resource === 'releases') await page.route(`**/api/v1/releases/${id}/enrichment/sonovault/track-reviews`, route => route.fulfill({
+      status: 201, headers: { ETag: '"batch-version"' }, json: { candidate, tracks: [], warnings: [] },
+    }))
+    await page.route('**/api/v1/enrichment-reviews/links-review/apply', route => {
+      expect(route.request().postDataJSON().fields).toEqual(['ExternalLinks'])
+      applied = true
+      return route.fulfill({ json: { fields: ['ExternalLinks'] } })
+    })
+    await page.goto(`/admin/#/${resource}/${id}/show${resource === 'releases' ? '?tab=Details' : ''}`)
+    await page.getByLabel('API key').fill(key)
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+    await page.getByRole('button', { name: 'Find enrichment on SonoVault' }).click()
+    await page.getByRole('button', { name: 'Apply candidate 7', exact: true }).click()
+    const headerLink = page.locator(`header a[href="${url}"]`)
+    await expect(headerLink).toBeVisible()
+    await expect(headerLink).toHaveAttribute('target', '_blank')
+    await expect(headerLink).toHaveAttribute('rel', 'noopener noreferrer')
+    await page.reload()
+    await page.getByLabel('API key').fill(key)
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+    await expect(headerLink).toBeVisible()
+  })
+}
+
 test('a candidate can be applied directly without a review form or confirmation', async ({ page }) => {
   const id = 'release-recording-0'
   const candidate = {

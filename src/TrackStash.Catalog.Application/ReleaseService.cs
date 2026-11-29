@@ -5,7 +5,12 @@ namespace TrackStash.Catalog.Application;
 public sealed record ReleaseLabelDetail(string Id, string? Name, string? Role, bool IsPrimary);
 public sealed record ReleaseContributorDetail(string ArtistId, string? ArtistName, string? CreditedName,
     string Role, int? Position, string IdentityStatus);
-public sealed record ReleaseReferenceDetail(string Source, string ExternalId, bool IsPrimary);
+public sealed record ReleaseReferenceDetail(string Source, string ExternalId, bool IsPrimary,
+    IReadOnlyList<EnrichmentExternalLink>? ExternalLinks = null)
+{
+    internal static ReleaseReferenceDetail From(EntityReference reference) =>
+        new(reference.Source, reference.ExternalId, reference.IsPrimary, SonoVaultExternalLinks.Stored(reference));
+}
 public sealed record CatalogReleaseDetail(string Id, string? Title, string Version, string? CatalogNumber, string? Upc,
     string? PublishDate, string? NewReleaseDate, IReadOnlyList<ReleaseLabelDetail> Labels,
     IReadOnlyList<ReleaseContributorDetail> Credits, IReadOnlyList<ReleaseReferenceDetail> ExternalReferences,
@@ -84,7 +89,7 @@ public sealed class ReleaseService(IStorageProvider storage) : IReleaseService
         return new(release.Id, release.Title ?? release.Name, release.Version, release.CatalogNumber, release.Upc,
             release.PublishDate, release.NewReleaseDate, labels,
             await Credits(unit, credits, [], cancellationToken).ConfigureAwait(false),
-            release.ExternalReferences.Select(r => new ReleaseReferenceDetail(r.Source, r.ExternalId, r.IsPrimary)).ToArray(),
+            release.ExternalReferences.Select(ReleaseReferenceDetail.From).ToArray(),
             await storage.Migrations.GetCurrentVersionAsync(cancellationToken).ConfigureAwait(false) >= 13 && unit.Enrichment is { } enrichment
                 ? await enrichment.GetMetadataAsync(CatalogEntityKind.Release, id, cancellationToken).ConfigureAwait(false) : null);
     }

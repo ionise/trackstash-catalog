@@ -1,5 +1,51 @@
 import { expect, test } from '@playwright/test'
 
+test('device inventory supports larger pages and top pagination', async ({ page }) => {
+  const requests: number[] = []
+  await page.route('**/api/v1/remote-inventory?*', route => {
+    const query = new URL(route.request().url()).searchParams
+    const number = Number(query.get('page'))
+    const pageSize = Number(query.get('pageSize'))
+    requests.push(pageSize)
+    const start = (number - 1) * pageSize
+    const items = Array.from({ length: Math.min(pageSize, 75 - start) }, (_, index) => {
+      const mediaFileId = start + index + 1
+      return { ownerId: 'owner', deviceId: 'Mac', mediaFileId, path: `/music/${mediaFileId}.flac`,
+        title: `Track ${mediaFileId}`, artist: 'Artist', label: null, release: null, album: null,
+        format: 'flac', scannedUtc: '2026-01-01T00:00:00Z' }
+    })
+    return route.fulfill({ json: { items, total: 75, page: number, pageSize, devices: ['Mac'] } })
+  })
+  await page.route('**/api/v1/remote-inventory/match-proposals', route => {
+    const body = route.request().postDataJSON() as { items: object[] }
+    return route.fulfill({ json: body.items.map(key => ({
+      key, version: 'a'.repeat(64), linkedRecordingId: null, suggestedRecordingId: null, candidates: [],
+    })) })
+  })
+  await page.goto('/admin/#/remote-inventory')
+  await page.getByLabel('API key').fill('test-only-browser-key-not-a-production-secret')
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  const table = page.getByRole('table', { name: 'Device inventory' })
+  await expect(table.getByRole('row')).toHaveCount(26)
+  const next = await page.getByRole('button', { name: 'Next', exact: true }).boundingBox()
+  const bounds = await table.boundingBox()
+  expect(next!.y).toBeLessThan(bounds!.y)
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(table).toContainText('Track 26')
+  await page.getByRole('combobox', { name: 'Files per page' }).click()
+  await page.getByRole('option', { name: '50', exact: true }).click()
+  await expect(table.getByRole('row')).toHaveCount(51)
+  await expect(table).toContainText('Track 1')
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(table.getByRole('row')).toHaveCount(26)
+  await expect(table).toContainText('Track 51')
+  await page.getByRole('combobox', { name: 'Files per page' }).click()
+  await page.getByRole('option', { name: '100', exact: true }).click()
+  await expect(table.getByRole('row')).toHaveCount(76)
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+  expect(requests).toEqual(expect.arrayContaining([25, 50, 100]))
+})
+
 test('unmatched device files can create a pseudo release without a Recording suggestion', async ({ page }) => {
   const key = { ownerId: 'owner', deviceId: 'Mac', mediaFileId: 1 }
   const version = 'a'.repeat(64)
@@ -20,14 +66,63 @@ test('unmatched device files can create a pseudo release without a Recording sug
   await page.getByLabel('API key').fill('test-only-browser-key-not-a-production-secret')
   await page.getByRole('button', { name: 'Connect', exact: true }).click()
   await page.getByRole('checkbox', { name: 'Pseudo media 1' }).check()
-  await page.getByRole('button', { name: 'Create pseudo release from 1 selected device files' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Create pseudo release for device media' })
+  await page.getByRole('button', { name: 'Add 1 selected device files to a pseudo release' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add device media to a pseudo release' })
   await expect(dialog).toContainText('Device files and audio are not freshly verified')
   await dialog.getByLabel('Device pseudo release title').fill('My bootlegs')
   await dialog.getByRole('button', { name: 'Create device pseudo release and link records' }).click()
   await expect(dialog.getByRole('link', { name: 'View pseudo release' })).toBeVisible()
   expect(submitted).toMatchObject({ title: 'My bootlegs', catalogNumber: 'NO CAT',
     items: [{ key, version, title: 'Bootleg', newArtist: 'Artist', recordingId: null }] })
+})
+
+test('device media can be added to an existing pseudo release', async ({ page }) => {
+  const key = { ownerId: 'owner', deviceId: 'Mac', mediaFileId: 1 }
+  const matchedKey = { ...key, mediaFileId: 2 }
+  const version = 'a'.repeat(64)
+  let submitted: unknown
+  await page.route('**/api/v1/remote-inventory?*', route => route.fulfill({ json: {
+    items: [key, matchedKey].map(item => ({ ...item, path: `/offline/${item.mediaFileId}.flac`, title: 'Bootleg',
+      artist: null, label: null, release: 'My edits', album: null, format: 'flac', scannedUtc: '2026-01-01T00:00:00Z' })),
+    total: 2, page: 1, pageSize: 25, devices: ['Mac'],
+  } }))
+  await page.route('**/api/v1/remote-inventory/match-proposals', route => route.fulfill({ json: [
+    { key, version, linkedRecordingId: null, suggestedRecordingId: null, candidates: [] },
+    { key: matchedKey, version, linkedRecordingId: 'recording', suggestedRecordingId: null, candidates: [] },
+  ] }))
+  await page.route('**/api/v1/releases?*', route => route.fulfill({ json: {
+    items: [{ id: 'pseudo', title: 'My edits', catalogNumber: 'NO CAT', labelName: 'Not on Label' }],
+    total: 1, page: 1, pageSize: 25,
+  } }))
+  await page.route('**/api/v1/releases/pseudo', route => route.fulfill({ json: {
+    id: 'pseudo', title: 'My edits', version: 'release-version', labels: [], credits: [], externalReferences: [],
+  } }))
+  await page.route('**/api/v1/releases/pseudo/tracks?*', route => route.fulfill({ json: {
+    items: [{ placementId: 'placement', recordingId: 'recording', title: 'Bootleg', mixName: null, recordingCredits: [] }],
+    total: 1, page: 1, pageSize: 25,
+  } }))
+  await page.route('**/api/v1/remote-inventory/pseudo-releases', route => {
+    submitted = route.request().postDataJSON()
+    return route.fulfill({ status: 201, json: { operationId: 'operation', releaseId: 'pseudo', recordings: 0, mediaFiles: 1 } })
+  })
+  await page.goto('/admin/#/remote-inventory')
+  await page.getByLabel('API key').fill('test-only-browser-key-not-a-production-secret')
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await page.getByRole('checkbox', { name: 'Pseudo media 1' }).check()
+  await page.getByRole('checkbox', { name: 'Pseudo media 2' }).check()
+  await page.getByRole('button', { name: 'Add 2 selected device files to a pseudo release' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add device media to a pseudo release' })
+  await dialog.getByRole('combobox', { name: 'Pseudo release action' }).click()
+  await page.getByRole('option', { name: 'Add to an existing pseudo release' }).click()
+  await dialog.getByRole('button', { name: 'Search releases', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Choose My edits (NO CAT)' }).click()
+  await dialog.getByRole('combobox', { name: 'Device pseudo track 1' }).click()
+  await page.getByRole('option', { name: 'Release track: Bootleg — Unknown Artist' }).click()
+  await dialog.getByRole('button', { name: 'Add device media to selected pseudo release' }).click()
+  await expect(dialog.getByRole('link', { name: 'View pseudo release' })).toBeVisible()
+  expect(submitted).toMatchObject({ releaseId: 'pseudo', releaseVersion: 'release-version',
+    items: [{ key, version, recordingId: 'recording', copyOfIndex: null },
+      { key: matchedKey, version, recordingId: null, copyOfIndex: 1 }] })
 })
 
 test('device media provider search keeps its scanner snapshot and opens the reported Release', async ({ page }) => {

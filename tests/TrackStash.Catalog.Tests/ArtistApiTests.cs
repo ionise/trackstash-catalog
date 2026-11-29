@@ -133,8 +133,31 @@ public sealed partial class LabelApiTests
     [InlineData("labelId=")]
     [InlineData("q=x&q=y")]
     [InlineData("unknown=x")]
+    [InlineData("initial=")]
+    [InlineData("initial=AB")]
+    [InlineData("initial=%25")]
     public async Task ArtistBrowseRejectsInvalidQueries(string query)
         => await ProblemAsync(await _client.GetAsync("/api/v1/artists?" + query), 400, "validation_failed");
+
+    [Fact]
+    public async Task ArtistBrowseFiltersInitialAcrossPagesAndCombinesSearch()
+    {
+        await ImportSql("""
+            INSERT INTO artist(artist_id,name,normalized_name) VALUES
+              ('initial-a','Alpha','alpha'),('initial-accent','Álvaro','alvaro'),
+              ('initial-b','Bravo','bravo'),('initial-number','7even','7even');
+            INSERT INTO artist_alias(artist_id,value) VALUES('initial-b','Alpha alias');
+            """);
+        var first = (await _client.GetFromJsonAsync<ArtistListResponse>("/api/v1/artists?initial=A&pageSize=1"))!;
+        var next = (await _client.GetFromJsonAsync<ArtistListResponse>("/api/v1/artists?initial=a&pageSize=1&page=2"))!;
+        Assert.Equal(2, first.Total); Assert.Single(first.Items); Assert.Single(next.Items);
+        Assert.NotEqual(first.Items[0].Id, next.Items[0].Id);
+        var filtered = (await _client.GetFromJsonAsync<ArtistListResponse>("/api/v1/artists?initial=B&q=Alpha"))!;
+        Assert.Equal("initial-b", Assert.Single(filtered.Items).Id);
+        var other = (await _client.GetFromJsonAsync<ArtistListResponse>("/api/v1/artists?initial=%23"))!;
+        Assert.Contains(other.Items, artist => artist.Id == "initial-number");
+        Assert.DoesNotContain(other.Items, artist => artist.Id == "initial-a");
+    }
     [Fact]
     public async Task ArtistBrowseRequiresAuthHandlesMissingAndGatesSchemaWithoutBreakingLabels()
     {

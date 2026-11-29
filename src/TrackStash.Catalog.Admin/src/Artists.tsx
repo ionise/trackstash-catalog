@@ -34,8 +34,8 @@ function Pager({ page, total, onPage }: { page: number; total: number; onPage: (
     <Button disabled={page * 25 >= total} onClick={() => onPage(page + 1)}>Next page</Button>
   </Stack>
 }
-function ArtistPage({ page, search, role, labelId, media, sort, onPage }: {
-  page: number; search: string; role: string; labelId?: string; media: string; sort: string; onPage: (page: number) => void
+function ArtistPage({ page, search, role, labelId, media, sort, initial, onPage }: {
+  page: number; search: string; role: string; labelId?: string; media: string; sort: string; initial?: string; onPage: (page: number) => void
 }) {
   const [data, setData] = useState<GroupPage<CatalogArtist>>()
   const [error, setError] = useState('')
@@ -46,6 +46,7 @@ function ArtistPage({ page, search, role, labelId, media, sort, onPage }: {
     if (labelId) query.set('labelId', labelId)
     if (role) query.set('role', role)
     if (media) query.set('media', media)
+    if (initial) query.set('initial', initial)
     const [sortField, order] = sort.split('_')
     if (sortField) query.set('sort', sortField)
     if (order) query.set('order', order)
@@ -53,11 +54,12 @@ function ArtistPage({ page, search, role, labelId, media, sort, onPage }: {
       if (!controller.signal.aborted) { setError(failure instanceof Error ? failure.message : 'Artists could not be loaded.'); void logout(failure) }
     })
     return () => controller.abort()
-  }, [page, search, role, labelId, media, sort, logout])
+  }, [page, search, role, labelId, media, sort, initial, logout])
   if (error) return <Alert severity="error">{error}</Alert>
   if (!data) return <LinearProgress aria-label="Loading catalog Artists" />
   return <>
     {!data.total && <Typography>No catalog Artists match this view.</Typography>}
+    <Pager page={page} total={data.total} onPage={onPage} />
     <Box sx={{ overflowX: 'auto', width: '100%', minWidth: 0, contain: 'inline-size' }}><Table aria-label={labelId ? 'Label artists' : 'Catalog artists'}>
       <TableHead><TableRow><TableCell>Artist</TableCell><TableCell>Kind</TableCell><TableCell>Identity status</TableCell><TableCell>Credited roles</TableCell><TableCell>Linked recordings</TableCell></TableRow></TableHead>
       <TableBody>{data.items.map(artist => <TableRow key={artist.id} hover>
@@ -68,7 +70,6 @@ function ArtistPage({ page, search, role, labelId, media, sort, onPage }: {
         <TableCell>{artist.recordingCount ? `${artist.coveredRecordingCount} / ${artist.recordingCount}` : 'No recordings'}</TableCell>
       </TableRow>)}</TableBody>
     </Table></Box>
-    <Pager page={page} total={data.total} onPage={onPage} />
   </>
 }
 function RoleFilter({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -113,6 +114,8 @@ export function ArtistList() {
   const { isPending } = useAuthenticated()
   const [params, setParams] = useSearchParams()
   const search = params.get('q') ?? ''
+  const initialValue = params.get('initial') ?? ''
+  const initial = /^[A-Z#]$/.test(initialValue) ? initialValue : ''
   const role = params.get('role') ?? ''
   const mediaValue = params.get('media') ?? ''
   const media = ['', 'none', 'partial', 'complete', 'no-tracks'].includes(mediaValue) ? mediaValue : ''
@@ -132,7 +135,13 @@ export function ArtistList() {
       <RoleFilter value={role} onChange={value => change('role', value)} />
     </Stack>
     <ArtistCoverageControls media={media} sort={sort} onMedia={value => change('media', value)} onSort={value => change('sort', value)} />
-    {!isPending && <ArtistPage key={`${page}:${search}:${role}:${media}:${sort}`} {...{ page, search, role, media, sort }} onPage={p => change('page', String(p))} />}
+    <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }} aria-label="Filter artists by initial">
+      {['', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '#'].map(letter => <Button key={letter || 'all'} size="small"
+        variant={initial === letter ? 'contained' : 'text'} aria-pressed={initial === letter}
+        aria-label={letter ? `Artists starting with ${letter}` : 'All artist initials'}
+        onClick={() => change('initial', letter)}>{letter || 'All'}</Button>)}
+    </Stack>
+    {!isPending && <ArtistPage key={`${page}:${search}:${role}:${media}:${sort}:${initial}`} {...{ page, search, role, media, sort, initial }} onPage={p => change('page', String(p))} />}
   </Stack>
 }
 function Appearances({ artist, tracks, page, onPage }: { artist: ArtistDetail; tracks: boolean; page: number; onPage: (page: number) => void }) {

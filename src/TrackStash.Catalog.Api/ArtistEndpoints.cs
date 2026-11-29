@@ -57,7 +57,7 @@ internal static class ArtistEndpoints
             .Accepts<ReplaceArtistProfileRequest>("application/json").Produces<ArtistProfileResponse>()
             .ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(412).ProducesProblem(428);
         app.MapGet("/api/v1/artists", List).WithName("ListCatalogArtists").WithTags("Artists")
-            .WithSummary("Search Artists by name, sort name or alias, optionally by credited Label context and role")
+            .WithSummary("Search Artists by name, sort name or alias, optionally filtering by initial, Label context and role")
             .Produces<ArtistListResponse>().ProducesProblem(400).ProducesProblem(409);
         app.MapGet("/api/v1/artists/{id}", Get).WithName("GetCatalogArtist").WithTags("Artists")
             .WithSummary("Read canonical Artist identity, aliases and provider references")
@@ -72,7 +72,7 @@ internal static class ArtistEndpoints
     private static ArtistQuery Query(HttpRequest request, bool credits = false)
     {
         foreach (var field in request.Query)
-            if (field.Value.Count != 1 || !(field.Key is "page" or "pageSize" || !credits && (field.Key is "q" or "labelId" or "role" or "media" or "sort" or "order")))
+            if (field.Value.Count != 1 || !(field.Key is "page" or "pageSize" || !credits && (field.Key is "q" or "labelId" or "role" or "media" or "sort" or "order" or "initial")))
                 throw new ApiRequestException(400, "validation_failed", "Unknown or repeated Artist query field.");
         int Number(string key, int fallback) => !request.Query.TryGetValue(key, out var value) ? fallback :
             int.TryParse(value[0], NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number :
@@ -82,7 +82,7 @@ internal static class ArtistEndpoints
             throw new ApiRequestException(400, "validation_failed", "Artist order must be asc or desc.");
         var query = new ArtistQuery(Number("page", 1), Number("pageSize", 25),
             request.Query["q"].FirstOrDefault(), request.Query["labelId"].FirstOrDefault(), request.Query["role"].FirstOrDefault(),
-            request.Query["media"].FirstOrDefault(), request.Query["sort"].FirstOrDefault(), order == "desc");
+            request.Query["media"].FirstOrDefault(), request.Query["sort"].FirstOrDefault(), order == "desc", request.Query["initial"].FirstOrDefault());
         query.Validate(); return query;
     }
     private static async Task<IResult> List(HttpContext context, IArtistService service, CancellationToken ct)

@@ -84,7 +84,7 @@ public sealed class TrackService(IStorageProvider storage) : ITrackService
             var recordingCredits = await foundations.GetCreditsAsync(CatalogEntityKind.Recording, track.RecordingId, ct).ConfigureAwait(false);
             var placementCredits = placement?.Credits ?? [];
             var references = (placement?.ExternalReferences ?? []).Concat(recording.ExternalReferences)
-                .DistinctBy(r => (r.Source, r.ExternalId)).Select(r => new ReleaseReferenceDetail(r.Source, r.ExternalId, r.IsPrimary)).ToArray();
+                .DistinctBy(r => (r.Source, r.ExternalId)).Select(ReleaseReferenceDetail.From).ToArray();
             var evidence = query.ArtistId is null ? [] : placementCredits.Where(c => c.ArtistId == query.ArtistId).Select(c => new ArtistAppearanceCredit(c.Role, "placement", c.CreditedName))
                 .Concat(recordingCredits.Where(c => c.ArtistId == query.ArtistId).Select(c => new ArtistAppearanceCredit(c.Role, "recording", c.CreditedName)))
                 .Distinct().ToArray();
@@ -109,7 +109,7 @@ public sealed class TrackService(IStorageProvider storage) : ITrackService
         var appearances = await unit.Recordings.QueryTracksAsync(new TrackQuery(PageSize: 1, RecordingId: id, GroupByRecording: true), ct).ConfigureAwait(false);
         return new(recording.Id, recording.Title ?? recording.Name, recording.MixName, recording.Isrc, metadata?.DurationMs ?? recording.DurationMs,
             metadata?.Version ?? recording.Version, await ReleaseService.Credits(unit, credits, [], ct).ConfigureAwait(false),
-            recording.ExternalReferences.Select(r => new ReleaseReferenceDetail(r.Source, r.ExternalId, r.IsPrimary)).ToArray(),
+            recording.ExternalReferences.Select(ReleaseReferenceDetail.From).ToArray(),
             appearances.Items.SingleOrDefault()?.ReleaseCount ?? 0, schema >= 13 && unit.Enrichment is { } enrichment
                 ? await enrichment.GetMetadataAsync(CatalogEntityKind.Recording, id, ct).ConfigureAwait(false) : null,
             await unit.MediaFiles.CountByRecordingAsync(id, ct).ConfigureAwait(false));

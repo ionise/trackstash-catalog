@@ -2,6 +2,25 @@ import { expect, test } from '@playwright/test'
 
 const key = 'test-only-browser-key-not-a-production-secret'
 
+test('Artist initials and search filter the full list with pagination above it', async ({ page }) => {
+  await page.goto('/admin/#/artists')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await page.getByRole('button', { name: 'Artists starting with F' }).click()
+  const list = page.getByRole('table', { name: 'Catalog artists' })
+  await expect(list).toContainText('Fixture Composer')
+  await expect(page.getByRole('button', { name: 'Artists starting with F' })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByLabel('Search artists').fill('Composer')
+  await expect(list.getByRole('row')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Artists starting with Z' }).click()
+  await expect(page.getByText('No catalog Artists match this view.')).toBeVisible()
+  await page.getByRole('button', { name: 'All artist initials' }).click()
+  await expect(list).toContainText('Fixture Composer')
+  const previous = await page.getByRole('button', { name: 'Previous page', exact: true }).boundingBox()
+  const table = await list.boundingBox()
+  expect(previous!.y).toBeLessThan(table!.y)
+})
+
 test('Artist menu, label credits, linked Release credits and paged track appearances are read-only', async ({ page }) => {
   const writes: string[] = []
   const errors: string[] = []

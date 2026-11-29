@@ -12,6 +12,77 @@ public sealed class SonoVaultEnrichmentProviderTests
          "key_alphanumeric":"10B","genre":["House"],"releases":[{"label":{"name":"Not a recording label"}}],
          "artists":[{"id":42,"name":"Act","is_primary":true},{"id":43,"name":"Remixer","is_remixer":true}]}
         """;
+    [Fact]
+    public async Task Selected_track_fetches_authenticated_links_and_preserves_their_reported_urls_without_accepting_ids()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = Json(Track) })
+        {
+            LinksRespond = request =>
+            {
+                Assert.Equal("test-key", request.Headers.GetValues("x-api-key").Single());
+                Assert.Equal("/v1/tracks/links?id=7", request.RequestUri!.PathAndQuery);
+                return new(HttpStatusCode.OK) { Content = Json("""
+                    {"track_id":7,"links":[
+                    {"source":"spotify","external_id":"abc","url":"https://open.spotify.com/track/abc"},
+                    {"source":"spotify","external_id":"abc","url":"https://open.spotify.com/track/abc"},
+                    {"source":"discogs","external_id":"2844-A","url":"https://www.discogs.com/release/2844"}]}
+                    """) };
+            }
+        };
+        using var http = new HttpClient(handler);
+        var candidate = Assert.Single((await new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(
+            Query() with { LookupCandidateId = "7" })).Candidates);
+        Assert.Equal(2, candidate.Metadata.ExternalLinks!.Count);
+        Assert.Equal("2844-A", candidate.Metadata.ExternalLinks[1].ExternalId);
+        Assert.Equal("sonovault", Assert.Single(candidate.Metadata.ExternalReferences!).Source);
+        Assert.Contains(candidate.Evidence, evidence => evidence.Field == EnrichmentField.ExternalLinks);
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Theory]
+    [InlineData("""{"track_id":8,"links":[]}""")]
+    [InlineData("""{"track_id":7,"links":[{"source":"spotify","external_id":"abc","url":"javascript:alert(1)"}]}""")]
+    [InlineData("""{"track_id":7,"links":[{"source":"spotify","external_id":"abc","url":"https://spotify.com.example.test/track/abc"}]}""")]
+    [InlineData("""{"track_id":7,"links":[{"source":"spotify","external_id":"abc","url":"https://user:pass@open.spotify.com/track/abc"}]}""")]
+    public async Task Invalid_platform_links_fail_explicitly(string json)
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = Json(Track) })
+        { LinksRespond = _ => new(HttpStatusCode.OK) { Content = Json(json) } };
+        using var http = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<SonoVaultLookupException>(() =>
+            new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(Query()).AsTask());
+        Assert.Equal("invalid_response", error.Code);
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task Platform_link_quota_failure_is_not_silently_ignored_or_retried()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = Json(Track) })
+        { LinksRespond = _ => new(HttpStatusCode.TooManyRequests) };
+        using var http = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<SonoVaultLookupException>(() =>
+            new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(Query()).AsTask());
+        Assert.Equal("rate_limited", error.Code);
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task Release_links_distinguish_editions_from_release_groups_without_track_link_fanout()
+    {
+        var json = ReleaseResponse.Replace("edition-mbid", "12345678-1234-1234-1234-123456789012")
+            .Replace("group-mbid", "87654321-1234-1234-1234-123456789012");
+        var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = Json(json) });
+        using var http = new HttpClient(handler);
+        var candidate = Assert.Single((await new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(
+            Query() with { EntityKind = EnrichmentEntityKind.Release, LookupCandidateId = "8" })).Candidates);
+        Assert.Equal(["https://www.discogs.com/release/99",
+            "https://musicbrainz.org/release/12345678-1234-1234-1234-123456789012",
+            "https://musicbrainz.org/release-group/87654321-1234-1234-1234-123456789012"],
+            candidate.Metadata.ExternalLinks!.Select(link => link.Url).ToArray());
+        Assert.Single(candidate.Metadata.ExternalReferences!);
+        Assert.Equal(1, handler.Count);
+    }
     private static EnrichmentQuery Query(string? isrc = "GBTEST000001") => new(
         EnrichmentEntityKind.Recording, "recording-1", "version-1", "Example", null, ["Act"],
         isrc, null, null, null, null, []);
@@ -172,7 +243,9 @@ public sealed class SonoVaultEnrichmentProviderTests
         var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = Json(Track) });
         using var http = new HttpClient(handler);
         var result = await new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(Query());
-        Assert.Equal("https://api.sonovault.now/v1/tracks/isrc/GBTEST000001", handler.Uri?.AbsoluteUri);
+        Assert.Equal("https://api.sonovault.now/v1/tracks/isrc/GBTEST000001", handler.Uris[0].AbsoluteUri);
+        Assert.Equal("/v1/tracks/links?id=7", handler.Uri?.PathAndQuery);
+        Assert.Equal(2, handler.Count);
         Assert.Equal("test-key", handler.Key);
         var candidate = Assert.Single(result.Candidates);
         Assert.Equal(EnrichmentMatchBasis.Isrc, candidate.Match.Basis);
@@ -199,6 +272,7 @@ public sealed class SonoVaultEnrichmentProviderTests
         Assert.NotEmpty(result.Candidates[0].Match.Conflicts);
         Assert.Contains(result.Warnings, w => w.Contains("first page"));
         Assert.Equal(1, handler.Count);
+        Assert.Null(result.Candidates[0].Metadata.ExternalLinks);
     }
 
     [Fact]
@@ -208,7 +282,8 @@ public sealed class SonoVaultEnrichmentProviderTests
         using var http = new HttpClient(handler);
         var result = await new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(
             Query() with { ExternalReferences = [new("sonovault", "7")] });
-        Assert.Equal("/v1/tracks/7", handler.Uri!.AbsolutePath);
+        Assert.Equal("/v1/tracks/7", handler.Uris[0].AbsolutePath);
+        Assert.Equal("/v1/tracks/links?id=7", handler.Uri!.PathAndQuery);
         Assert.Equal(EnrichmentMatchBasis.ExternalReference, result.Candidates[0].Match.Basis);
     }
 
@@ -421,6 +496,8 @@ public sealed class SonoVaultEnrichmentProviderTests
     private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         public Func<HttpRequestMessage, HttpResponseMessage> Respond { get; set; } = respond;
+        public Func<HttpRequestMessage, HttpResponseMessage>? LinksRespond { get; init; }
+        public List<Uri> Uris { get; } = [];
         public Uri? Uri { get; private set; }
         public string? Key { get; private set; }
         public int Count { get; private set; }
@@ -429,7 +506,10 @@ public sealed class SonoVaultEnrichmentProviderTests
             cancellationToken.ThrowIfCancellationRequested();
             Count++;
             Uri = request.RequestUri;
+            Uris.Add(Uri!);
             Key = request.Headers.GetValues("x-api-key").Single();
+            if (Uri!.AbsolutePath == "/v1/tracks/links")
+                return Task.FromResult(LinksRespond?.Invoke(request) ?? new(HttpStatusCode.OK) { Content = Json("""{"track_id":7,"links":[]}""") });
             return Task.FromResult(Respond(request));
         }
     }

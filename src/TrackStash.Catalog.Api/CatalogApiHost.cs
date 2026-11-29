@@ -33,6 +33,13 @@ public static class CatalogApiHost
         var adminCredentials = AdminCredentials.FromConfiguration(builder.Configuration);
         var proxy = ProxyAccess.FromConfiguration(builder.Configuration);
         var proxyIdentity = TrustedProxyIdentity.FromConfiguration(builder.Configuration, proxy is not null);
+        var cliSettings = CatalogCliSettings.FromConfiguration(builder.Configuration, proxy is not null);
+        if (cliSettings is not null)
+        {
+            builder.Services.AddSingleton(cliSettings);
+            builder.Services.AddSingleton<CatalogCliAuthentication>();
+            CatalogCliSettings.AddServices(builder.Services, cliSettings);
+        }
         if (key is null && adminCredentials is null && !proxyIdentity.Enabled)
             throw new InvalidOperationException("Configure an API key, native administrator credentials, or trusted proxy identity before starting the API.");
         var port = builder.Configuration.GetValue("CatalogApi:Port", 5187);

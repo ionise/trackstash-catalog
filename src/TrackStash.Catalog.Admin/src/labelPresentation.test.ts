@@ -1,7 +1,32 @@
 import { describe, expect, it } from 'vitest'
-import { artistLinks, countryPresentation, labelLinks, linkPresentation, releaseLinks } from './labelPresentation'
+import { artistLinks, countryPresentation, labelLinks, linkPresentation, recordingLinks, releaseLinks } from './labelPresentation'
 
 describe('label presentation', () => {
+  it('shows SonoVault destinations once, preferring the reported Beatport URL over a generated one', () => {
+    const externalLinks = [
+      { source: 'spotify', externalId: 'abc', url: 'https://open.spotify.com/track/abc' },
+      { source: 'beatport', externalId: '7', url: 'https://www.beatport.com/track/-/7' },
+      { source: 'spotify', externalId: 'abc', url: 'https://open.spotify.com/track/abc' },
+    ]
+    const links = recordingLinks({ title: 'Tune', externalReferences: [
+      { source: 'sonovault', externalId: '1', isPrimary: false, externalLinks },
+      { source: 'beatport', externalId: '7', isPrimary: true },
+    ] })
+    expect(links.map(link => link.url)).toEqual([externalLinks[0].url, externalLinks[1].url])
+    expect(linkPresentation(links[0]).service).toBe('Spotify')
+    expect(links[0].title).toContain('via SonoVault')
+    for (const [source, url, service] of [
+      ['applemusic', 'https://music.apple.com/song/1', 'Apple Music'],
+      ['tidal', 'https://tidal.com/browse/track/1', 'Tidal'],
+    ]) expect(linkPresentation({ kind: source, url, title: null }).service).toBe(service)
+  })
+
+  it('rejects unsafe stored SonoVault destinations rather than rendering a link', () => {
+    expect(() => recordingLinks({ title: 'Tune', externalReferences: [
+      { source: 'sonovault', externalId: '1', isPrimary: false,
+        externalLinks: [{ source: 'spotify', externalId: 'abc', url: 'javascript:alert(1)' }] },
+    ] })).toThrow()
+  })
   it('generates Release links for numeric provider IDs only, preferred first and without fetching', () => {
     const record = { id: 'r', title: 'Blöck House', version: 'v', catalogNumber: null, upc: null, publishDate: null, newReleaseDate: null, labels: [], credits: [],
       externalReferences: [{ source: 'beatport', externalId: '22', isPrimary: false }, { source: 'Beatport', externalId: '11', isPrimary: true },

@@ -161,6 +161,18 @@ public sealed partial class MediaService
             LabelLinks = [new() { LabelId = labelId, IsPrimary = true, Role = "issuing" }] };
         var foundation = unit.CatalogFoundations!;
         await foundation.SaveEntityAsync(release, null, ct);
+        var (recordingIds, placements) = await AddPseudoTracksAsync(unit, releaseId, choices, isrcs, now, ct);
+        return (releaseId, recordingIds, placements);
+    }
+
+    internal static async Task<(Dictionary<long, string> RecordingIds, int Placements)> AddPseudoTracksAsync(
+        IUnitOfWork unit, string releaseId, IReadOnlyList<PseudoMediaChoice> choices,
+        IReadOnlyDictionary<long, string?> isrcs, DateTimeOffset now, CancellationToken ct)
+    {
+        var foundation = unit.CatalogFoundations!;
+        var existingPlacements = await foundation.GetPlacementsAsync(releaseId, ct);
+        var existingRecordings = existingPlacements.Select(p => p.RecordingId).ToHashSet(StringComparer.Ordinal);
+        var order = existingPlacements.Select(p => p.DisplayOrder).DefaultIfEmpty(0).Max();
         var recordingIds = new Dictionary<long, string>();
         var artists = new Dictionary<string, string>(StringComparer.Ordinal);
         var placements = 0;
@@ -213,10 +225,14 @@ public sealed partial class MediaService
             if (recordingIds.Values.Contains(recordingId, StringComparer.Ordinal))
                 throw Error(409, "pseudo_duplicate_recording", "Use the copy option when several files belong to one Recording.");
             recordingIds.Add(choice.MediaId, recordingId);
+            if (existingRecordings.Contains(recordingId)) continue;
+            if (order == int.MaxValue)
+                throw Error(409, "pseudo_track_order_full", "The release has no available track position.");
             var releaseVersion = (await foundation.GetMetadataAsync(CatalogEntityKind.Release, releaseId, ct))!.Version;
             await foundation.SavePlacementAsync(new(Guid.NewGuid().ToString("N"), releaseId, recordingId, "",
-                ++placements, null, "manual", null, null, [], []), releaseVersion, ct);
+                ++order, null, "manual", null, null, [], []), releaseVersion, ct);
+            placements++;
         }
-        return (releaseId, recordingIds, placements);
+        return (recordingIds, placements);
     }
 }

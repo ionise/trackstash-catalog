@@ -21,7 +21,7 @@ Content-Type: application/json
 }
 
 ### Browse using administrator credentials; a device token is rejected
-GET {{baseUrl}}/remote-inventory?page=1&q=example
+GET {{baseUrl}}/remote-inventory?page=1&pageSize=50&q=example
 Authorization: Bearer {{adminKey}}
 
 ### Request suggestions for scanner records
@@ -37,3 +37,10 @@ Authorization: Bearer {{adminKey}}
 Content-Type: application/json
 
 {"items":[{"key":{"ownerId":"owner","deviceId":"mac","mediaFileId":1},"version":"replace-with-proposal-version","recordingId":"existing-recording-id"}]}
+
+### Add a new track to an existing Not on Label release using its current version and a scanner snapshot version
+POST {{baseUrl}}/remote-inventory/pseudo-releases
+Authorization: Bearer {{adminKey}}
+Content-Type: application/json
+
+{"operationId":"0123456789abcdef0123456789abcdef","title":"","catalogNumber":null,"releaseId":"existing-release-id","releaseVersion":"current-release-version","items":[{"key":{"ownerId":"owner","deviceId":"mac","mediaFileId":1},"version":"replace-with-proposal-version","recordingId":null,"copyOfIndex":null,"title":"Example track","mix":null,"artistId":null,"newArtist":null}]}

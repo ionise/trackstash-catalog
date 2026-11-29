@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TrackStash.Catalog.Api.Middleware;
+using TrackStash.Core.Normalization;
 using TrackStash.Core.Storage;
 
 namespace TrackStash.Catalog.Api;
@@ -13,7 +14,10 @@ internal sealed partial class RemoteInventoryService
         if (await storage.Migrations.GetCurrentVersionAsync(ct) < 13)
             throw new ApiRequestException(409, "enrichment_schema_required", "Pseudo releases require schema 13.");
         if (!Guid.TryParseExact(request.OperationId, "N", out _) ||
-            string.IsNullOrWhiteSpace(request.Title) || request.Title.Trim().Length > 200 ||
+            request.ReleaseId is null && (string.IsNullOrWhiteSpace(request.Title) || request.Title.Trim().Length > 200) ||
+            request.ReleaseId is not null && (string.IsNullOrWhiteSpace(request.ReleaseId) || request.ReleaseId.Length > 200 ||
+                string.IsNullOrWhiteSpace(request.ReleaseVersion) || request.ReleaseVersion.Length > 200) ||
+            request.ReleaseId is null && request.ReleaseVersion is not null ||
             request.CatalogNumber?.Length > 200 || request.Items is null ||
             request.Items.Count is < 1 or > 100 || request.Items.Any(i => i is null))
             throw new ApiRequestException(400, "validation_failed", "Choose a release title and 1-100 device records.");
@@ -44,23 +48,57 @@ internal sealed partial class RemoteInventoryService
         await CheckStore(connection, transaction, false, ct);
         await using var unit = await storage.BeginUnitOfWorkAsync(ct);
         if (await Replay(unit) is { } replay) return replay;
-        var records = new List<RemoteInventoryRecord>();
-        foreach (var item in request.Items)
+        if (request.ReleaseId is { } targetId)
         {
+            var release = await unit.Releases.GetByIdAsync(targetId, ct)
+                ?? throw new ApiRequestException(404, "release_not_found", "The selected release no longer exists.");
+            if (release.Version != request.ReleaseVersion)
+                throw new ApiRequestException(412, "release_changed", "The selected release changed; choose it again.");
+            var primaryLabels = release.LabelLinks.Where(link => link.IsPrimary).ToArray();
+            if (primaryLabels.Length != 1 ||
+                EntityNameNormalizer.NormalizeStrict((await unit.Labels.GetByIdAsync(primaryLabels[0].LabelId, ct))?.Name ?? "")
+                    != EntityNameNormalizer.NormalizeStrict("Not on Label"))
+                throw new ApiRequestException(409, "pseudo_release_required", "Choose a release whose primary label is Not on Label.");
+        }
+        var records = new List<RemoteInventoryRecord>();
+        var alreadyLinked = new HashSet<int>();
+        for (var index = 0; index < request.Items.Count; index++)
+        {
+            var item = request.Items[index];
             var (record, version) = await ReadRemote(connection, transaction, item.Key, ct);
             if (version != item.Version)
                 throw new ApiRequestException(412, "remote_inventory_changed", "Device inventory changed; reload the selected files.");
             var mediaId = RemoteMediaId(item.Key);
-            if (await unit.Matches.GetBestMatchByMediaFileIdAsync(mediaId, ct) is not null ||
-                await unit.MediaFiles.GetByIdAsync(mediaId, ct) is not null)
+            var match = await unit.Matches.GetBestMatchByMediaFileIdAsync(mediaId, ct);
+            if (match is not null && request.ReleaseId is not null)
+            {
+                var choice = choices[index];
+                var selectedRecording = choice.CopyOfMediaId is { } source
+                    ? choices.Single(c => c.MediaId == source).RecordingId : choice.RecordingId;
+                if (selectedRecording != match.RecordingId)
+                    throw new ApiRequestException(409, "media_already_registered", "A matched device file must keep its existing Recording.");
+                alreadyLinked.Add(index);
+            }
+            else if (match is not null || await unit.MediaFiles.GetByIdAsync(mediaId, ct) is not null)
                 throw new ApiRequestException(409, "media_already_registered", "A selected device record is already registered.");
             records.Add(record);
         }
         var now = clock.GetUtcNow();
-        var (releaseId, recordingIds, count) = await MediaService.CreatePseudoGraphAsync(unit, request.Title, request.CatalogNumber,
-            choices, records.Select((record, index) => (Id: (long)index + 1, record.Isrc)).ToDictionary(x => x.Id, x => x.Isrc), now, ct);
+        var isrcs = records.Select((record, index) => (Id: (long)index + 1, record.Isrc)).ToDictionary(x => x.Id, x => x.Isrc);
+        string releaseId;
+        Dictionary<long, string> recordingIds;
+        int count;
+        if (request.ReleaseId is { } existingReleaseId)
+        {
+            releaseId = existingReleaseId;
+            (recordingIds, count) = await MediaService.AddPseudoTracksAsync(unit, releaseId, choices, isrcs, now, ct);
+        }
+        else
+            (releaseId, recordingIds, count) = await MediaService.CreatePseudoGraphAsync(unit, request.Title, request.CatalogNumber,
+                choices, isrcs, now, ct);
         for (var index = 0; index < request.Items.Count; index++)
         {
+            if (alreadyLinked.Contains(index)) continue;
             var item = request.Items[index];
             var choice = choices[index];
             var record = records[index];
@@ -82,7 +120,7 @@ internal sealed partial class RemoteInventoryService
             var reviewId = Guid.NewGuid().ToString("N");
             await unit.Enrichment!.SaveReviewAsync(new(reviewId, CatalogEntityKind.Recording, recordingId, item.Version, evidence, now), ct);
             await unit.Enrichment.SaveAuditAsync(new(reviewId, "[\"RemoteMediaLink\"]",
-                "User created a pseudo release using historical scanner metadata; file bytes were not verified.",
+                "User added device media to a pseudo release using historical scanner metadata; file bytes were not verified.",
                 evidence, JsonSerializer.Serialize(new { MediaId = mediaId, RecordingId = recordingId }), now), ct);
         }
         var outcome = new PseudoReleaseOutcome(request.OperationId, releaseId, count, request.Items.Count);
@@ -90,7 +128,7 @@ internal sealed partial class RemoteInventoryService
         await unit.Enrichment!.SaveReviewAsync(new(request.OperationId, CatalogEntityKind.Release, releaseId,
             Digest(jsonPayload), jsonPayload, now), ct);
         await unit.Enrichment.SaveAuditAsync(new(request.OperationId, "[\"RemotePseudoRelease\"]",
-            "User created a pseudo release from uploaded scanner snapshots; file bytes were not verified.",
+            "User added device media to a pseudo release from uploaded scanner snapshots; file bytes were not verified.",
             jsonPayload, JsonSerializer.Serialize(outcome), now), ct);
         await unit.CommitAsync(ct);
         await transaction.CommitAsync(ct);

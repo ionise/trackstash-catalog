@@ -11,6 +11,48 @@ namespace TrackStash.Catalog.Tests;
 
 public sealed partial class LabelApiTests
 {
+    [Fact]
+    public async Task EnrichmentApply_ExternalLinksAreReviewedPersistentAdditiveAndReplayableWithoutCanonicalCrossProviderIds()
+    {
+        await ImportSql(TrackFixture);
+        var factory = new EnrichmentHttpFactory { ResponseJson = ApplyRecordingJson,
+            LinksJson = """{"track_id":7,"links":[{"source":"spotify","external_id":"abc","url":"https://open.spotify.com/track/abc"}]}""" };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient(); client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var original = await client.GetStringAsync("/api/v1/recordings/t-shared");
+        var (review, tag) = await EnrichmentReviewAsync(client);
+        Assert.Contains(review.GetProperty("fields").EnumerateArray(), field => field.GetProperty("field").GetString() == "ExternalLinks");
+        Assert.Equal(original, await client.GetStringAsync("/api/v1/recordings/t-shared"));
+        var apply = await EnrichmentApplyAsync(client, review, tag, ["ExternalLinks"]);
+        Assert.Equal(HttpStatusCode.OK, apply.StatusCode);
+        var detail = (await client.GetFromJsonAsync<RecordingResponse>("/api/v1/recordings/t-shared"))!;
+        Assert.Equal("Shared tune", detail.Title);
+        var reference = Assert.Single(detail.ExternalReferences);
+        Assert.Equal("sonovault", reference.Source);
+        Assert.Equal("https://open.spotify.com/track/abc", Assert.Single(reference.ExternalLinks!).Url);
+        var tracks = (await client.GetFromJsonAsync<TrackListResponse>("/api/v1/tracks?recordingId=t-shared"))!;
+        Assert.All(tracks.Items, track => Assert.Equal(reference.ExternalLinks, Assert.Single(track.ExternalReferences).ExternalLinks));
+        var replay = await EnrichmentApplyAsync(client, review, tag, ["ExternalLinks"]);
+        Assert.Equal(await apply.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
+        Assert.Equal(2, factory.Count);
+        factory.LinksJson = """{"track_id":7,"links":[{"source":"tidal","external_id":"42","url":"https://tidal.com/browse/track/42"}]}""";
+        await ImportSql("UPDATE recording_external_ref SET payload_json=json_set(payload_json,'$.ExistingEvidence','keep') WHERE recording_id='t-shared'");
+        (review, tag) = await EnrichmentReviewAsync(client);
+        Assert.Equal(HttpStatusCode.OK, (await EnrichmentApplyAsync(client, review, tag, ["ExternalLinks"])).StatusCode);
+        detail = (await client.GetFromJsonAsync<RecordingResponse>("/api/v1/recordings/t-shared"))!;
+        Assert.Equal(2, Assert.Single(detail.ExternalReferences).ExternalLinks!.Count);
+        Assert.Equal(2, await ImportCount("enrichment_apply_revision"));
+        await using var unit = await Provider.BeginUnitOfWorkAsync();
+        var stored = (await unit.Recordings.GetByIdAsync("t-shared"))!;
+        using var payload = JsonDocument.Parse(Assert.Single(stored.ExternalReferences).PayloadJson!);
+        Assert.Equal("keep", payload.RootElement.GetProperty("ExistingEvidence").GetString());
+    }
+
     private const string ApplyRecordingJson = """
         {"id":7,"title":"Updated tune","isrc":"GBTRK0000001","genre":["House"],"subgenre":["Progressive House"],
          "bpm":124.5,"key_alphanumeric":"11A","artists":[]}
@@ -53,8 +95,8 @@ public sealed partial class LabelApiTests
         var original = await client.GetStringAsync("/api/v1/recordings/t-shared");
         var (review, tag) = await EnrichmentReviewAsync(client);
         Assert.Equal(original, await client.GetStringAsync("/api/v1/recordings/t-shared"));
-        Assert.Equal("/v1/tracks/7", factory.LastUri!.AbsolutePath);
-        Assert.Equal(1, factory.Count);
+        Assert.Equal("/v1/tracks/7", factory.Uris[0].AbsolutePath);
+        Assert.Equal(2, factory.Count);
         Assert.Equal(1, await ImportCount("enrichment_review"));
         Assert.Equal(0, await ImportCount("enrichment_apply_revision"));
         string[] fields = ["Bpm", "MusicalKey", "Genre", "Subgenre", "PreferredGenre"];
@@ -81,7 +123,7 @@ public sealed partial class LabelApiTests
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
         Assert.Equal(await result.Content.ReadAsStringAsync(), await replay.Content.ReadAsStringAsync());
         Assert.Equal(1, await ImportCount("enrichment_apply_revision"));
-        Assert.Equal(1, factory.Count);
+        Assert.Equal(2, factory.Count);
         var saved = await client.GetFromJsonAsync<JsonElement>($"/api/v1/enrichment-reviews/{review.GetProperty("id").GetString()}");
         Assert.Equal(review.GetProperty("candidate").GetRawText(), saved.GetProperty("candidate").GetRawText());
         Assert.Equal(JsonValueKind.Object, saved.GetProperty("outcome").ValueKind);
@@ -120,7 +162,8 @@ public sealed partial class LabelApiTests
     public async Task EnrichmentApply_StaleRecordingAndConflictingIdentityDoNotWrite()
     {
         await ImportSql(TrackFixture);
-        var factory = new EnrichmentHttpFactory { ResponseJson = ApplyRecordingJson };
+        var factory = new EnrichmentHttpFactory { ResponseJson = ApplyRecordingJson,
+            LinksJson = """{"track_id":7,"links":[{"source":"spotify","external_id":"abc","url":"https://open.spotify.com/track/abc"}]}""" };
         await using var app = Build(builder =>
         {
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
@@ -135,6 +178,7 @@ public sealed partial class LabelApiTests
         (review, tag) = await EnrichmentReviewAsync(client);
         await ImportSql("INSERT INTO recording_external_ref(recording_id,source,external_id,is_primary) VALUES('t-second','sonovault','7',0)");
         await ProblemAsync(await EnrichmentApplyAsync(client, review, tag, ["SonoVaultIdentity"]), 409, "enrichment_identity_conflict");
+        await ProblemAsync(await EnrichmentApplyAsync(client, review, tag, ["ExternalLinks"]), 409, "enrichment_identity_conflict");
         Assert.Equal(0, await ImportCount("enrichment_apply_revision"));
         Assert.Equal(HttpStatusCode.OK, (await EnrichmentApplyAsync(client, review, tag, ["Bpm"])).StatusCode);
     }
@@ -171,6 +215,7 @@ public sealed partial class LabelApiTests
         Assert.Equal(selected is null ? null : "NEW1", release.CatalogNumber);
         Assert.Equal(selected is null ? null : "123456", release.Upc);
         Assert.Equal("8", Assert.Single(release.ExternalReferences).ExternalId);
+        Assert.Equal("https://www.discogs.com/release/99", Assert.Single(Assert.Single(release.ExternalReferences).ExternalLinks!).Url);
         Assert.Equal(tracks, await client.GetStringAsync("/api/v1/releases/t-new/tracks"));
         Assert.Single(release.Labels);
         Assert.Equal(1, factory.Count);
@@ -212,7 +257,7 @@ public sealed partial class LabelApiTests
         Assert.Equal(0, factory.Count);
         await ProblemAsync(await client.PostAsJsonAsync("/api/v1/recordings/t-shared/enrichment/sonovault/reviews",
             new { candidateId = "7", catalogVersion = version }), 412, "enrichment_state_changed");
-        Assert.Equal(1, factory.Count);
+        Assert.Equal(2, factory.Count);
         Assert.Equal(0, await ImportCount("enrichment_review"));
         Assert.Equal("Concurrent edit", (await client.GetFromJsonAsync<RecordingResponse>("/api/v1/recordings/t-shared"))!.Title);
     }
@@ -240,7 +285,7 @@ public sealed partial class LabelApiTests
         await ProblemAsync(await EnrichmentApplyAsync(client, review, "\"d3Jvbmc=\"", ["Bpm"]), 412, "enrichment_state_changed");
         clock.Now = clock.Now.AddHours(25);
         await ProblemAsync(await EnrichmentApplyAsync(client, review, tag, ["Bpm"]), 410, "enrichment_review_expired");
-        Assert.Equal(1, factory.Count); Assert.Equal(0, await ImportCount("enrichment_apply_revision"));
+        Assert.Equal(2, factory.Count); Assert.Equal(0, await ImportCount("enrichment_apply_revision"));
     }
 
     [Fact]

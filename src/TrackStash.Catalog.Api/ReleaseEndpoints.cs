@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using TrackStash.Catalog.Api.Middleware;
 using TrackStash.Catalog.Application;
 using TrackStash.Core.Storage;
@@ -17,7 +18,8 @@ public sealed record ReleaseLabelResponse(string Id, string? Name, string? Role,
 public sealed record ReleaseCreditResponse(string ArtistId, string? ArtistName, string? CreditedName, string Role,
     int? Position, string IdentityStatus);
 /// <summary>A public provider identity; no cached payload is exposed.</summary>
-public sealed record ReleaseReferenceResponse(string Source, string ExternalId, bool IsPrimary);
+public sealed record ReleaseReferenceResponse(string Source, string ExternalId, bool IsPrimary,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<EnrichmentExternalLink>? ExternalLinks = null);
 /// <summary>Canonical release metadata, label links and release-level credits.</summary>
 public sealed record ReleaseResponse(string Id, string? Title, string Version, string? CatalogNumber, string? Upc, string? PublishDate,
     string? NewReleaseDate, IReadOnlyList<ReleaseLabelResponse> Labels, IReadOnlyList<ReleaseCreditResponse> Credits,
@@ -72,7 +74,7 @@ internal static class ReleaseEndpoints
             result.Total, result.Page, result.PageSize));
     }
     private static ReleaseCreditResponse Credit(ReleaseContributorDetail c) => new(c.ArtistId, c.ArtistName, c.CreditedName, c.Role, c.Position, c.IdentityStatus);
-    private static ReleaseReferenceResponse Reference(ReleaseReferenceDetail r) => new(r.Source, r.ExternalId, r.IsPrimary);
+    private static ReleaseReferenceResponse Reference(ReleaseReferenceDetail r) => new(r.Source, r.ExternalId, r.IsPrimary, r.ExternalLinks);
     private static async Task<IResult> Get(string id, HttpContext context, IReleaseService service, CancellationToken ct)
     {
         var result = await service.GetAsync(id, ct) ?? throw new ApiRequestException(404, "release_not_found", "Catalog release was not found.");

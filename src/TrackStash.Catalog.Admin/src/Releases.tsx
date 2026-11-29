@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import LanguageIcon from '@mui/icons-material/Language'
 import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, ButtonBase, Chip, Divider, IconButton, SvgIcon, Tooltip, LinearProgress, MenuItem, Stack, Tab, Tabs, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material'
 import type { ReactNode } from 'react'
 import AlbumIcon from '@mui/icons-material/Album'
@@ -199,9 +200,10 @@ function Detail({ id }: { id: string }) {
       <Stack spacing={2} sx={{ minWidth: 0, maxWidth: '100%', width: { xs: '100%', sm: 'auto' } }}>
         <Chip label="Release" variant="outlined" size="small" sx={{ alignSelf: 'flex-start' }} />
         <Typography component="h1" variant="h3" sx={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{data.title ?? 'Untitled release'}</Typography>
-        <Stack direction="row" spacing={1}>{releaseLinks(data).map(link => <Tooltip key={link.url} title={`Open ${linkPresentation(link).label} in a new tab`}>
+        <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>{releaseLinks(data).map(link => <Tooltip key={link.url} title={`Open ${linkPresentation(link).label} in a new tab`}>
           <IconButton component="a" href={link.url} target="_blank" rel="noopener noreferrer" aria-label={linkPresentation(link).label}>
-            <SvgIcon viewBox="0 0 24 24"><path d={siBeatport.path} /></SvgIcon>
+            {linkPresentation(link).service === 'Beatport'
+              ? <SvgIcon viewBox="0 0 24 24"><path d={siBeatport.path} /></SvgIcon> : <LanguageIcon />}
           </IconButton>
         </Tooltip>)}</Stack>
         <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>{data.labels.map(label =>

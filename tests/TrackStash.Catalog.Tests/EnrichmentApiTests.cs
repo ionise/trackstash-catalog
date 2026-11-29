@@ -63,15 +63,15 @@ public sealed partial class LabelApiTests
         Assert.Equal("Original Mix", lookup.GetProperty("query").GetProperty("mixName").GetString());
         Assert.Equal("Zed Primary", lookup.GetProperty("query").GetProperty("artistNames")[0].GetString());
         Assert.Equal("Isrc", lookup.GetProperty("candidates")[0].GetProperty("match").GetProperty("basis").GetString());
-        Assert.Equal("/v1/tracks/isrc/GBTRK0000001", factory.LastUri!.AbsolutePath);
+        Assert.Equal("/v1/tracks/isrc/GBTRK0000001", factory.Uris[0].AbsolutePath);
         Assert.Equal(before, await ImportCount("catalog_foundation_revision"));
-        Assert.Equal(1, factory.Count);
+        Assert.Equal(2, factory.Count);
 
         var missing = await client.PostAsync("/api/v1/recordings/missing/enrichment/sonovault", null);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         using var anonymous = app.GetTestClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsync("/api/v1/recordings/t-shared/enrichment/sonovault", null)).StatusCode);
-        Assert.Equal(1, factory.Count);
+        Assert.Equal(2, factory.Count);
     }
 
     [Theory]
@@ -103,6 +103,8 @@ public sealed partial class LabelApiTests
     {
         public HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
         public string? ResponseJson { get; set; }
+        public string LinksJson { get; set; } = """{"track_id":7,"links":[]}""";
+        public List<Uri> Uris { get; } = [];
         public Func<Task>? BeforeResponseAsync { get; init; }
         public Uri? LastUri { get; set; }
         public int Count { get; set; }
@@ -112,12 +114,14 @@ public sealed partial class LabelApiTests
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 factory.LastUri = request.RequestUri;
+                factory.Uris.Add(request.RequestUri!);
                 factory.Count++;
                 if (factory.BeforeResponseAsync is { } before) await before();
                 return new HttpResponseMessage(factory.Status)
                 {
                     Content = new StringContent(factory.Status == HttpStatusCode.OK
-                        ? factory.ResponseJson ?? (request.RequestUri!.AbsolutePath.Contains("/tracks") ? """
+                        ? request.RequestUri!.AbsolutePath == "/v1/tracks/links" ? factory.LinksJson
+                        : factory.ResponseJson ?? (request.RequestUri!.AbsolutePath.Contains("/tracks") ? """
                         {"id":7,"title":"Shared tune","isrc":"GBTRK0000001","genre":["House"],"bpm":124,"artists":[]}
                         """ : """{"results":[{"id":8,"name":"Zed Primary","country":"United Kingdom","formation_year":1980}],"next_cursor":null}""")
                         : """{"detail":"private upstream"}""", Encoding.UTF8, "application/json")

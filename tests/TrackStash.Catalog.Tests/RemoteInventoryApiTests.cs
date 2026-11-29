@@ -15,6 +15,48 @@ namespace TrackStash.Catalog.Tests;
 
 public sealed partial class LabelApiTests
 {
+    [Fact]
+    public async Task RemoteInventory_BrowseUsesRequestedPageSizeWithoutChangingDefault()
+    {
+        var db = _path + ".remote";
+        const string deviceKey = "test-device-token-distinct-from-admin-123456";
+        await using var app = Build(builder => builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
+            ["CatalogApi:RemoteInventoryDatabasePath"] = db, ["CatalogApi:InventoryDeviceId"] = "mac",
+            ["CatalogApi:InventoryOwnerId"] = "owner", ["CatalogApi:InventoryDeviceToken"] = deviceKey
+        }));
+        try
+        {
+            await app.StartAsync();
+            using var admin = app.GetTestClient();
+            admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Key);
+            using var device = app.GetTestClient();
+            device.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", deviceKey);
+            var items = Enumerable.Range(1, 75).Select(id => new RemoteInventoryRecord {
+                MediaFileId = id, Path = $"/music/{id}", Format = "flac", SizeBytes = 1,
+                ScannedUtc = DateTimeOffset.Parse("2026-01-02T00:00:00Z"),
+                LastModifiedUtc = DateTimeOffset.Parse("2026-01-01T00:00:00Z"), Title = $"Track {id:D3}"
+            }).ToArray();
+            Assert.Equal(HttpStatusCode.OK, (await device.PostAsJsonAsync("/api/v1/remote-inventory/batches",
+                new RemoteInventoryBatchRequest { Items = items })).StatusCode);
+            var defaultPage = (await admin.GetFromJsonAsync<RemoteInventoryPage>("/api/v1/remote-inventory?sort=title"))!;
+            var first = (await admin.GetFromJsonAsync<RemoteInventoryPage>("/api/v1/remote-inventory?sort=title&pageSize=50"))!;
+            var next = (await admin.GetFromJsonAsync<RemoteInventoryPage>("/api/v1/remote-inventory?sort=title&pageSize=50&page=2"))!;
+            var all = (await admin.GetFromJsonAsync<RemoteInventoryPage>("/api/v1/remote-inventory?sort=title&pageSize=100"))!;
+            Assert.Equal(25, defaultPage.PageSize); Assert.Equal(25, defaultPage.Items.Count);
+            Assert.Equal(75, first.Total); Assert.Equal(50, first.PageSize); Assert.Equal(50, first.Items.Count);
+            Assert.Equal(25, next.Items.Count); Assert.Equal(51, next.Items[0].MediaFileId);
+            Assert.Equal(75, all.Items.Count); Assert.Equal(100, all.PageSize);
+            await ProblemAsync(await admin.GetAsync("/api/v1/remote-inventory?pageSize=0"), 400, "validation_failed");
+            await ProblemAsync(await admin.GetAsync("/api/v1/remote-inventory?pageSize=101"), 400, "validation_failed");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            SqliteConnection.ClearAllPools();
+            File.Delete(db);
+        }
+    }
+
     private sealed class RequestBodyDetection : IHttpRequestBodyDetectionFeature
     {
         public bool CanHaveBody => true;
@@ -48,12 +90,21 @@ public sealed partial class LabelApiTests
             };
             var batch = new RemoteInventoryBatchRequest { Items = [item] };
             Assert.Equal(HttpStatusCode.Unauthorized, (await admin.PostAsJsonAsync("/api/v1/remote-inventory/batches", batch)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await device.PostAsJsonAsync("/api/v1/remote-inventory/admin-batches", batch)).StatusCode);
+            using (var anonymous = app.GetTestClient())
+                Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync("/api/v1/remote-inventory/admin-batches", batch)).StatusCode);
             Assert.False(File.Exists(db));
             Assert.Equal(HttpStatusCode.Unauthorized, (await device.GetAsync("/api/v1/labels")).StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, (await device.GetAsync("/api/v1/remote-inventory")).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await device.GetAsync("/api/v1/remote-inventory/source")).StatusCode);
+            var source = await admin.GetFromJsonAsync<RemoteInventorySource>("/api/v1/remote-inventory/source");
+            Assert.Equal(new RemoteInventorySource("owner", "mac"), source);
             var uploaded = await device.PostAsJsonAsync("/api/v1/remote-inventory/batches", batch);
             Assert.Equal(HttpStatusCode.OK, uploaded.StatusCode);
             Assert.Equal(1, (await uploaded.Content.ReadFromJsonAsync<RemoteInventoryBatchResponse>())!.Saved);
+            var adminUpload = await admin.PostAsJsonAsync("/api/v1/remote-inventory/admin-batches", batch);
+            Assert.Equal(HttpStatusCode.OK, adminUpload.StatusCode);
+            Assert.Equal(1, (await adminUpload.Content.ReadFromJsonAsync<RemoteInventoryBatchResponse>())!.Saved);
             Assert.Equal(HttpStatusCode.OK, (await device.PostAsJsonAsync("/api/v1/remote-inventory/batches", batch)).StatusCode);
             var page = (await admin.GetFromJsonAsync<RemoteInventoryPage>("/api/v1/remote-inventory?q=label"))!;
             var result = Assert.Single(page.Items);
@@ -437,6 +488,12 @@ public sealed partial class LabelApiTests
             Assert.Equal(403, (await Send(requestOrigin: "https://other.example.test")).Response.StatusCode);
             Assert.Equal(401, (await Send(bearer: null)).Response.StatusCode);
             Assert.Equal(401, (await Send(bearer: Key)).Response.StatusCode);
+            const string adminPath = "/api/v1/remote-inventory/admin-batches";
+            Assert.Equal(401, (await Send(path: adminPath)).Response.StatusCode);
+            Assert.Equal(403, (await Send(path: adminPath, bearer: null, requestOrigin: null)).Response.StatusCode);
+            Assert.Equal(403, (await Send(path: adminPath, bearer: null, requestOrigin: "https://other.example.test")).Response.StatusCode);
+            Assert.Equal(403, (await Send(path: adminPath, bearer: null, peer: "192.0.2.11")).Response.StatusCode);
+            Assert.Equal(200, (await Send(path: adminPath, bearer: null)).Response.StatusCode);
             var accepted = await Send();
             var bodyText = await new StreamReader(accepted.Response.Body).ReadToEndAsync();
             Assert.True(accepted.Response.StatusCode == 200, $"Unexpected status {accepted.Response.StatusCode}: {bodyText}");

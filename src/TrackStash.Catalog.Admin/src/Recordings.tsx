@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Chip, Divider, IconButton, LinearProgress, Stack, SvgIcon, Tooltip, Typography } from '@mui/material'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import AlbumIcon from '@mui/icons-material/Album'
+import LanguageIcon from '@mui/icons-material/Language'
 import { siBeatport } from 'simple-icons'
 import { Title, useAuthenticated, useLogoutIfAccessDenied } from 'react-admin'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
@@ -92,9 +93,10 @@ function Detail({ id }: { id: string }) {
         <Typography component="h1" variant="h4" sx={{ overflowWrap: 'anywhere' }}>{data.title ?? 'Untitled recording'}
           {data.mixName && <Typography component="span" variant="h5" color="text.secondary"> {data.mixName}</Typography>}</Typography>
         <TrackArtists credits={data.credits} />
-        <Stack direction="row" spacing={1}>{recordingLinks(data).map(link => <Tooltip key={link.url} title={`Open ${linkPresentation(link).label} in a new tab`}>
+        <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>{recordingLinks(data).map(link => <Tooltip key={link.url} title={`Open ${linkPresentation(link).label} in a new tab`}>
           <IconButton component="a" href={link.url} target="_blank" rel="noopener noreferrer" aria-label={linkPresentation(link).label}>
-            <SvgIcon viewBox="0 0 24 24"><path d={siBeatport.path} /></SvgIcon>
+            {linkPresentation(link).service === 'Beatport'
+              ? <SvgIcon viewBox="0 0 24 24"><path d={siBeatport.path} /></SvgIcon> : <LanguageIcon />}
           </IconButton>
         </Tooltip>)}</Stack>
         <Typography>ISRC: {data.isrc ?? 'Unknown'}; length: {formatDuration(data.durationMs)}; releases: {data.releaseCount}</Typography>

@@ -70,7 +70,9 @@ Media browsing also accepts literal substring `label`, `release`, `artist`, `tra
 
 ## Reviewed SonoVault and Beatport enrichment (schema 13)
 
-Lookup routes remain transient/read-only. `POST /api/v1/{recordings|releases}/{id}/enrichment/{sonovault|beatport}/reviews` accepts only `candidateId`, optional SonoVault Release `editionId`, and the original lookup's `catalogVersion`. It explicitly fetches the chosen candidate, freezes validated proposals/evidence with full catalog state, and returns 201 with review Location and a strong ETag. SonoVault and Beatport Recordings use one provider/broker call; Beatport Releases use two broker calls (Release and first 100 tracks). Client-supplied metadata is rejected.
+Lookup routes remain transient/read-only. `POST /api/v1/{recordings|releases}/{id}/enrichment/{sonovault|beatport}/reviews` accepts only `candidateId`, optional SonoVault Release `editionId`, and the original lookup's `catalogVersion`. It explicitly fetches the chosen candidate, freezes validated proposals/evidence with full catalog state, and returns 201 with review Location and a strong ETag. SonoVault Recordings use two provider calls (metadata and platform links); Beatport Recordings use one broker call, and Beatport Releases use two broker calls (Release and first 100 tracks). Client-supplied metadata is rejected.
+
+SonoVault candidates can include `metadata.externalLinks: [{ source, externalId, url }]`. Selecting `ExternalLinks` saves HTTPS provider-reported destinations additively in the SonoVault reference's provenance and accepts that SonoVault identity under the existing ownership/conflict checks. These are not cross-provider canonical identity assignments. Recording and Release detail reference DTOs expose the optional `externalLinks` collection without exposing raw payloads. Release links distinguish edition URLs from MusicBrainz release-group URLs; neither identifies a selected catalog edition automatically. Metadata searches and Release track batches do not fan out track-link requests.
 
 `GET /api/v1/enrichment-reviews/{id}` returns the immutable review and saved outcome. `POST /api/v1/enrichment-reviews/{id}/apply` requires original `If-Match`, non-empty distinct `fields`, review `reason`, boolean `confirmed`, and optional `preferredGenre` only when its field is selected. The transaction rechecks catalog state and same-kind provider/ISRC ownership, preserves all unselected fields and linked identities, and saves permanent before/after/source history. Identical replay returns the original outcome; changed intent conflicts. Reviews expire after 24 hours.
 
@@ -102,7 +104,7 @@ Status: shared label foundation, reviewed pairwise label merges, loopback-only H
 
 ### Read-only canonical Artists
 
-`GET /api/v1/artists` accepts `q` (literal case-insensitive name/sort-name/alias substring, up to 200 characters), optional canonical `labelId`, optional `role` (`primary`/`remixer`), `page` and `pageSize` (1-100). Stable name/ID ordering preserves same-name identities as separate results. Label context is derived from release, placement and Recording credits on linked releases; it does not establish a signing or ownership relationship. Each result includes kind, identity status and distinct credited roles in that context.
+`GET /api/v1/artists` accepts `q` (literal case-insensitive name/sort-name/alias substring, up to 200 characters), `initial` (one A-Z letter, case-insensitive, or `#` for other initials), optional canonical `labelId`, optional `role` (`primary`/`remixer`), `page` and `pageSize` (1-100). The initial filters canonical names using their normalized initial, and combines with the other filters. Stable name/ID ordering preserves same-name identities as separate results. Label context is derived from release, placement and Recording credits on linked releases; it does not establish a signing or ownership relationship. Each result includes kind, identity status and distinct credited roles in that context.
 
 `GET /api/v1/artists/{id}` returns safe name/sort-name, kind, identity status, aliases and provider identities with the aggregate ETag; arbitrary payloads are excluded. `GET /api/v1/artists/{id}/releases` pages appearances grouped by release/role/credit scope/credited spelling (not one row per repeated track). `GET /api/v1/artists/{id}/tracks` pages explicit placement and Recording credits, retaining repeated placements and unplaced Recordings (nullable release/placement IDs). Both accept only `page`/`pageSize`. Release-level credits are not fabricated as Recording or placement credits.
 
@@ -754,8 +756,8 @@ does not authorize ordinary catalog APIs. Transactions
 upsert records by owner, device and scanner-local media ID; older scans cannot
 replace newer ones. Retries are safe, incomplete uploads do not delete records,
 and a pass is not a consistent snapshot. The administrator-only
-`GET /api/v1/remote-inventory` provides paginated browsing and title, artist,
-label or release search. Administrator-only `POST /api/v1/remote-inventory/match-proposals`
+`GET /api/v1/remote-inventory` provides paginated browsing (`pageSize` 1–100,
+default 25) and title, artist, label or release search. Administrator-only `POST /api/v1/remote-inventory/match-proposals`
 suggests existing Recordings using scan metadata; `POST /api/v1/remote-inventory/matches`
 saves explicit selections atomically, recording their unverified scanner snapshot.
 Neither operation reads remote files or uploads audio. Existing links are not

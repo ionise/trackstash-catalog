@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, MenuItem, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, Link, MenuItem, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material'
 import { useLogoutIfAccessDenied } from 'react-admin'
 import { enrichmentClient, releaseArtworkClient } from './catalog'
 import type { EnrichmentBatchReview, EnrichmentBatchSelection, EnrichmentLookup, EnrichmentReview } from './catalog'
@@ -185,6 +185,10 @@ function EntityEnrichment({ id, resource, onApplied }: { id: string; resource: '
       : `Read-only pilot: compare ${providerName} candidates with this ${entityName}. Nothing is saved or applied.`} {provider === 'sonovault' ? 'Each lookup/review click may use one API request; there are no automatic retries.' : resource === 'recordings'
         ? 'Beatport uses one caching-broker call per Recording lookup/review. Duration is evidence only; no automatic retries.'
         : 'Beatport uses the caching broker: one search call or two detail/review calls (Release and tracks). Artwork is attached separately using the artwork manager.'}</Alert>
+    {provider === 'sonovault' && (resource === 'recordings' || resource === 'releases') && <Alert severity="info">
+      Track detail lookups include a separate platform-links request. Metadata searches do not fetch links for every candidate.
+      Applying external links also accepts the SonoVault identity. Release links may describe different editions; they do not accept those editions as catalog identities.
+    </Alert>}
     <Button variant="outlined" disabled={busy} onClick={() => void lookup()} sx={{ alignSelf: 'flex-start' }}>Find enrichment on {providerName}</Button>
     {busy && <LinearProgress aria-label={`Looking up ${providerName} metadata`} />}
     {error && <Alert severity="error">{error}</Alert>}
@@ -235,6 +239,11 @@ function EntityEnrichment({ id, resource, onApplied }: { id: string; resource: '
         ]
         return <Stack key={`${candidate.providerId}:${candidate.candidateId}:${candidate.editionId ?? ''}`} spacing={1}>
           <Typography component="h3" variant="h6">{providerName} candidate {candidate.candidateId}{candidate.editionId ? ` / edition ${candidate.editionId}` : ''}</Typography>
+          {metadata.externalLinks && metadata.externalLinks.length > 0 && <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            {metadata.externalLinks.map(link => <Link key={link.url} href={link.url} target="_blank" rel="noopener noreferrer">
+              {link.source}: {link.externalId}
+            </Link>)}
+          </Stack>}
           <Typography>Match basis: {candidate.match.basis}. {candidate.match.explanation}</Typography>
           {candidate.match.conflicts.map((conflict, index) => <Alert severity="warning" key={index}>{conflict}</Alert>)}
           {(resource === 'recordings' || resource === 'releases') && <Button variant="contained"

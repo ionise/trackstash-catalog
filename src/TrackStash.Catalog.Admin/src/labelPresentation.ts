@@ -1,5 +1,5 @@
 import countries from 'flag-icons/country.json'
-import type { ArtistDetail, ArtistProfile, LabelRecord, ReleaseDetail, ReleaseCredit } from './catalog'
+import type { ArtistDetail, ArtistProfile, LabelRecord, ReleaseDetail, ReleaseCredit, RecordingDetail } from './catalog'
 
 export function trackContributors(placement: ReleaseCredit[], recording: ReleaseCredit[]) {
   const seen = new Set<string>()
@@ -17,10 +17,17 @@ export function artistLinks(record: ArtistDetail, profile?: ArtistProfile) {
   return beatportLinks('artist', record.name, profile?.links ?? [], record.externalReferences)
 }
 export function releaseLinks(record: ReleaseDetail) {
-  return beatportLinks('release', record.title, [], record.externalReferences)
+  return enrichedLinks('release', record.title, record.externalReferences)
 }
-export function recordingLinks(record: { title: string | null; externalReferences: { source: string; externalId: string; isPrimary: boolean }[] }) {
-  return beatportLinks('track', record.title, [], record.externalReferences)
+export function recordingLinks(record: Pick<RecordingDetail, 'title' | 'externalReferences'>) {
+  return enrichedLinks('track', record.title, record.externalReferences)
+}
+function enrichedLinks(entity: 'release' | 'track', title: string | null, references: RecordingDetail['externalReferences']) {
+  const reported = references.flatMap(reference => reference.externalLinks ?? [])
+    .map(link => ({ kind: link.source, url: link.url, title: `${entity === 'release' ? 'Release / edition' : 'Track'} ${link.externalId} (via SonoVault)`, sourceUrl: null }))
+  for (const link of reported) linkPresentation(link)
+  const generated = beatportLinks(entity, title, reported, references)
+  return generated.filter((link, index) => generated.findIndex(other => other.url === link.url) === index)
 }
 function beatportLinks(entity: 'label' | 'artist' | 'release' | 'track', name: string | null, curated: ArtistProfile['links'],
   external: { source: string; externalId: string; isPrimary: boolean }[]) {
@@ -64,6 +71,9 @@ const services = [
   { name: 'MusicBrainz', hosts: ['musicbrainz.org'] },
   { name: 'Bandcamp', hosts: ['bandcamp.com'] },
   { name: 'Beatport', hosts: ['beatport.com'] },
+  { name: 'Spotify', hosts: ['spotify.com'] },
+  { name: 'Apple Music', hosts: ['music.apple.com'] },
+  { name: 'Tidal', hosts: ['tidal.com'] },
   { name: 'SoundCloud', hosts: ['soundcloud.com'] },
   { name: 'Resident Advisor', hosts: ['ra.co', 'residentadvisor.net'] },
   { name: 'Instagram', hosts: ['instagram.com'] },

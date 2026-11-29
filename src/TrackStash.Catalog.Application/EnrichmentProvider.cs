@@ -12,6 +12,9 @@ public sealed record EnrichmentProviderDescriptor(
 /// <summary>An identifier in its source namespace; it is evidence, not an accepted catalog link.</summary>
 public sealed record EnrichmentReference(string Source, string ExternalId);
 
+/// <summary>A public provider-reported destination, not an independently verified canonical identity.</summary>
+public sealed record EnrichmentExternalLink(string Source, string ExternalId, string Url);
+
 /// <summary>Public catalog metadata supplied to a provider for identity lookup.</summary>
 /// <remarks>
 /// The caller loads and authorizes the entity. CatalogVersion is an opaque snapshot token
@@ -92,14 +95,15 @@ public sealed record EnrichmentMetadata(
     int? FormationYear = null,
     DateOnly? FormationDate = null,
     IReadOnlyDictionary<string, string>? SocialLinks = null,
-    EnrichmentReleaseDetails? ReleaseDetails = null);
+    EnrichmentReleaseDetails? ReleaseDetails = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<EnrichmentExternalLink>? ExternalLinks = null);
 
 /// <summary>Proposed fields for which an adapter can expose source evidence.</summary>
 public enum EnrichmentField
 {
     Name, MixName, Isrc, CatalogNumber, ReleaseDate, DurationMs, Bpm,
     MusicalKey, Genre, LabelName, ExternalReferences, Credits, Subgenre,
-    Country, FormationYear, FormationDate, SocialLinks, ReleaseDetails
+    Country, FormationYear, FormationDate, SocialLinks, ReleaseDetails, ExternalLinks
 }
 
 /// <summary>Evidence for one proposed field, separating the API provider from an attributed upstream source.</summary>

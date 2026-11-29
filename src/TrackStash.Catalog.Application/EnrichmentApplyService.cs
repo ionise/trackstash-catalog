@@ -100,7 +100,7 @@ public sealed partial class EnrichmentApplyService(IStorageProvider storage, IRe
         {
             "Only selected fields will be applied. Genre/subgenre selections replace that field's list; no values are cleared automatically.",
             "Credits, Label links and provider tracklists remain evidence: they require canonical identity mapping.",
-            "Accepting the provider identity is a separate decision; other provider and MusicBrainz edition/group identities are not copied.",
+            "Accepting the provider identity is a separate decision. SonoVault external links are saved as provider-reported destinations, not canonical identities; Release links may describe other editions.",
             providerId == "sonovault"
                 ? "A Recording update affects every Release that uses the same Recording. SonoVault dates/barcodes require an explicitly selected edition; group dates are not applied."
                 : "A Recording update affects every Release that uses the same Recording. Beatport dates describe the selected provider Release, not its purchase date or every Recording appearance.",
@@ -156,6 +156,9 @@ public sealed partial class EnrichmentApplyService(IStorageProvider storage, IRe
         var providerName = candidate.ProviderId == "beatport" ? "Beatport" : "SonoVault";
         Add($"{providerName}Identity", $"Accept {providerName} identity",
             before.Entity.ExternalReferences.Where(r => r.Source == candidate.ProviderId).Select(r => r.ExternalId).ToArray(), candidate.CandidateId);
+        if (candidate.ProviderId == "sonovault" && m.ExternalLinks is { Count: > 0 } links)
+            Add("ExternalLinks", "SonoVault external links (also accepts SonoVault identity)",
+                before.Entity.ExternalReferences.SelectMany(r => SonoVaultExternalLinks.Stored(r) ?? []).ToArray(), links);
         return fields;
     }
     private static IEnumerable<string> UnavailableFields(EnrichmentCandidate candidate, IReadOnlyList<EnrichmentReviewField> fields)
@@ -247,7 +250,7 @@ public sealed partial class EnrichmentApplyService(IStorageProvider storage, IRe
         var providerId = review.Candidate.ProviderId;
         var providerName = providerId == "beatport" ? "Beatport" : "SonoVault";
         var identityField = $"{providerName}Identity";
-        if (Has(identityField))
+        if (Has(identityField) || Has("ExternalLinks"))
         {
             var candidateId = review.Candidate.CandidateId;
             if (refs.Any(r => r.Source == providerId && !SameProviderId(r.ExternalId, candidateId)) ||
@@ -257,10 +260,20 @@ public sealed partial class EnrichmentApplyService(IStorageProvider storage, IRe
             if (!refs.Any(r => r.Source == providerId && SameProviderId(r.ExternalId, candidateId)))
                 refs = refs.Append(new EntityReference { Source = providerId, ExternalId = candidateId, IsPrimary = false,
                     LastSeenUtc = review.CreatedAt, PayloadJson = Json(new { ReviewId = reviewId, review.Candidate.EditionId }) }).ToArray();
+            if (Has("ExternalLinks"))
+            {
+                var links = choices["ExternalLinks"].Proposed.Deserialize<EnrichmentExternalLink[]>()!;
+                if (links.Any(link => !SonoVaultExternalLinks.Valid(link)))
+                    throw new EnrichmentApplyException(400, "enrichment_invalid_links", "The selected external links are invalid.");
+                refs = refs.Select(reference => reference.Source == providerId && SameProviderId(reference.ExternalId, candidateId)
+                    ? reference with { LastSeenUtc = review.CreatedAt,
+                        PayloadJson = SonoVaultExternalLinks.Payload(reference, links, reviewId, review.Candidate.EditionId) }
+                    : reference).ToArray();
+            }
         }
         var title = Text("Name", before.Recording?.Title ?? before.Release?.Title ?? before.Entity.Name);
         if (Has("Name") && string.IsNullOrWhiteSpace(title)) throw new EnrichmentApplyException(400, "enrichment_invalid_title", "Title must not be empty.");
-        if (before.Recording is { } recording && (Has(identityField) || selected.Any(f => f is "Name" or "MixName" or "Isrc")))
+        if (before.Recording is { } recording && (Has(identityField) || Has("ExternalLinks") || selected.Any(f => f is "Name" or "MixName" or "Isrc")))
         {
             var isrc = Text("Isrc", recording.Isrc);
             if (Has("Isrc") && isrc is not null &&
@@ -271,7 +284,7 @@ public sealed partial class EnrichmentApplyService(IStorageProvider storage, IRe
                 NormalizedName = Has("Name") ? EntityNameNormalizer.NormalizeStrict(title!) : recording.NormalizedName, MixName = Text("MixName", recording.MixName),
                 Isrc = isrc, ExternalReferences = refs }, recording.Version, ct).ConfigureAwait(false);
         }
-        if (before.Release is { } release && (Has(identityField) || selected.Any(f => f is "Name" or "CatalogNumber" or "Upc" or "ReleaseDate")))
+        if (before.Release is { } release && (Has(identityField) || Has("ExternalLinks") || selected.Any(f => f is "Name" or "CatalogNumber" or "Upc" or "ReleaseDate")))
             await Repo(unit).UpdateEntityAsync(release with { Title = Has("Name") ? title : release.Title,
                 Name = Has("Name") ? title : release.Name,
                 NormalizedName = Has("Name") ? EntityNameNormalizer.NormalizeStrict(title!) : release.NormalizedName, CatalogNumber = Text("CatalogNumber", release.CatalogNumber),

@@ -126,7 +126,7 @@ export interface ReleaseDetail {
   id: string; title: string | null; version: string; catalogNumber: string | null; upc: string | null
   publishDate: string | null; newReleaseDate: string | null
   labels: { id: string; name: string | null; role: string | null; isPrimary: boolean }[]
-  credits: ReleaseCredit[]; externalReferences: { source: string; externalId: string; isPrimary: boolean }[]
+  credits: ReleaseCredit[]; externalReferences: { source: string; externalId: string; isPrimary: boolean; externalLinks?: EnrichmentExternalLink[] }[]
   musicalMetadata?: CatalogMusicalMetadata | null
 }
 export interface ReleaseTrack {
@@ -151,7 +151,7 @@ export interface CatalogTrack {
 export interface RecordingDetail {
   linkedCopyCount?: number
   id: string; title: string | null; mixName: string | null; isrc: string | null; durationMs: number | null; version: string
-  credits: ReleaseCredit[]; externalReferences: { source: string; externalId: string; isPrimary: boolean }[]; releaseCount: number
+  credits: ReleaseCredit[]; externalReferences: { source: string; externalId: string; isPrimary: boolean; externalLinks?: EnrichmentExternalLink[] }[]; releaseCount: number
   musicalMetadata?: CatalogMusicalMetadata | null
 }
 export interface CatalogMusicalMetadata {
@@ -268,7 +268,9 @@ export interface BeatportBackfillResult {
   tracksRequested: number; tracksFetched: number; tracksNotFound: number; remainingBlockers: string[]
 }
 export interface BeatportRef { id: number; name: string }
+export interface EnrichmentExternalLink { source: string; externalId: string; url: string }
 export interface EnrichmentMetadata {
+  externalLinks?: EnrichmentExternalLink[]
   name: string | null; mixName: string | null; isrc: string | null; durationMs: number | null
   bpm: number | null; musicalKey: { value: string; notation: string } | null
   genre: string | null; labelName: string | null; catalogNumber: string | null; releaseDate: string | null
@@ -926,9 +928,9 @@ export function createCatalogClient(fetcher: typeof fetch = fetch) {
       searchByMetadata: boolean, signal?: AbortSignal): Promise<EnrichmentLookup> =>
       (await request(`/provider-lookup/${provider}`, { method: 'POST', headers: json,
         body: JSON.stringify({ key, version, searchByMetadata }), signal }, 'remote-inventory')).json(),
-    list: async (page: number, search: string, signal?: AbortSignal, options?: { device?: string; match?: string; sort?: string; order?: string }): Promise<RemoteInventoryPage> => {
+    list: async (page: number, search: string, signal?: AbortSignal, options?: { device?: string; match?: string; sort?: string; order?: string; pageSize?: number }): Promise<RemoteInventoryPage> => {
       const query = new URLSearchParams({ page: String(page), q: search })
-      for (const [field, value] of Object.entries(options ?? {})) if (value) query.set(field, value)
+      for (const [field, value] of Object.entries(options ?? {})) if (value) query.set(field, String(value))
       return (await request(`?${query}`, { signal }, 'remote-inventory')).json()
     },
     proposals: async (items: RemoteInventoryKey[], signal?: AbortSignal): Promise<RemoteMatchProposal[]> =>
@@ -1090,6 +1092,7 @@ export type RemoteMatchProposal = { key: RemoteInventoryKey; version: string; li
 export type RemoteMatchSelection = { key: RemoteInventoryKey; version: string; recordingId: string }
 export interface RemotePseudoRequest {
   operationId: string; title: string; catalogNumber: string | null
+  releaseId?: string; releaseVersion?: string
   items: { key: RemoteInventoryKey; version: string; recordingId: string | null; copyOfIndex: number | null
     title: string | null; mix: string | null; artistId: string | null; newArtist: string | null }[]
 }

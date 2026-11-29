@@ -49,6 +49,8 @@ public sealed record RemoteInventoryBatchRequest
 
 /// <summary>Counts of saved and older records from an upload.</summary>
 public sealed record RemoteInventoryBatchResponse(int Saved, int Older);
+/// <summary>Configured scanner identity used for inventory uploads.</summary>
+public sealed record RemoteInventorySource(string OwnerId, string DeviceId);
 /// <summary>A browsable historical record from a remote scanner.</summary>
 public sealed record RemoteInventoryItem(string OwnerId, string DeviceId, long MediaFileId, string Path, string? Title,
     string? Artist, string? Album, string? Label, string? Release, string? Format, DateTimeOffset ScannedUtc, string Version,
@@ -72,9 +74,9 @@ public sealed record RemoteMatchResult(int Saved, int AlreadyLinked);
 /// <summary>One remote scanner snapshot and its explicit pseudo-track choice.</summary>
 public sealed record RemotePseudoChoice(RemoteInventoryKey Key, string Version, string? RecordingId, long? CopyOfIndex,
     string? Title, string? Mix, string? ArtistId, string? NewArtist);
-/// <summary>Creates a pseudo release from uploaded scanner snapshots without reading device files.</summary>
+/// <summary>Creates or extends a pseudo release from uploaded scanner snapshots without reading device files.</summary>
 public sealed record CreateRemotePseudoRequest(string OperationId, string Title, string? CatalogNumber,
-    IReadOnlyList<RemotePseudoChoice> Items);
+    IReadOnlyList<RemotePseudoChoice> Items, string? ReleaseId = null, string? ReleaseVersion = null);
 
 internal sealed class RemoteInventorySettings
 {
@@ -120,7 +122,7 @@ internal interface IRemoteInventoryService
 {
     Task<(RemoteInventoryRecord Record, string Version)> LookupItemAsync(RemoteInventoryKey key, CancellationToken ct);
     Task<RemoteInventoryBatchResponse> SaveAsync(RemoteInventoryBatchRequest batch, CancellationToken ct);
-    Task<RemoteInventoryPage> BrowseAsync(int page, string? search, string? device, string? match, string? sort, bool descending, CancellationToken ct);
+    Task<RemoteInventoryPage> BrowseAsync(int page, int pageSize, string? search, string? device, string? match, string? sort, bool descending, CancellationToken ct);
     Task<IReadOnlyList<RemoteMatchProposal>> ProposalsAsync(RemoteMatchProposalsRequest request, CancellationToken ct);
     Task<RemoteMatchResult> MatchAsync(RemoteMatchRequest request, CancellationToken ct);
     Task<PseudoReleaseOutcome> CreatePseudoAsync(CreateRemotePseudoRequest request, CancellationToken ct);
@@ -128,7 +130,6 @@ internal interface IRemoteInventoryService
 
 internal sealed partial class RemoteInventoryService(RemoteInventorySettings settings, IStorageProvider storage, TimeProvider clock) : IRemoteInventoryService
 {
-    private const int PageSize = 25;
     private const int ApplicationId = 0x5453494e;
 
     private string DatabasePath => settings.DatabasePath ?? throw new ApiRequestException(409, "remote_inventory_not_configured", "Remote inventory is not configured on the server.");
@@ -246,13 +247,13 @@ internal sealed partial class RemoteInventoryService(RemoteInventorySettings set
         return new(saved, items.Count - saved);
     }
 
-    public async Task<RemoteInventoryPage> BrowseAsync(int page, string? search, string? device, string? match, string? sort, bool descending, CancellationToken ct)
+    public async Task<RemoteInventoryPage> BrowseAsync(int page, int pageSize, string? search, string? device, string? match, string? sort, bool descending, CancellationToken ct)
     {
-        if (page < 1 || search?.Length > 200 || device?.Length > 100 || device is not null && string.IsNullOrWhiteSpace(device) ||
+        if (page < 1 || pageSize is < 1 or > 100 || search?.Length > 200 || device?.Length > 100 || device is not null && string.IsNullOrWhiteSpace(device) ||
             match is not (null or "matched" or "unmatched") || sort is not (null or "release" or "title" or "artist" or "label" or "device"))
             throw new ApiRequestException(400, "validation_failed", "Invalid inventory page, search, device, match status or sort.");
         var path = DatabasePath;
-        if (!File.Exists(path)) return new([], 0, page, PageSize, []);
+        if (!File.Exists(path)) return new([], 0, page, pageSize, []);
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false
@@ -320,8 +321,8 @@ internal sealed partial class RemoteInventoryService(RemoteInventorySettings set
             """;
         command.Parameters.AddWithValue("@query", search?.Trim() ?? "");
         command.Parameters.AddWithValue("@device", device ?? (object)DBNull.Value);
-        command.Parameters.AddWithValue("@limit", PageSize);
-        command.Parameters.AddWithValue("@offset", (long)(page - 1) * PageSize);
+        command.Parameters.AddWithValue("@limit", pageSize);
+        command.Parameters.AddWithValue("@offset", ((long)page - 1) * pageSize);
         var result = new List<RemoteInventoryItem>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -335,7 +336,7 @@ internal sealed partial class RemoteInventoryService(RemoteInventorySettings set
                     TagValue(item.TrackNumber), TagValue(item.DiscNumber), TagValue(item.Bpm), item.MusicalKey, item.Genre,
                     item.Year?.ToString(System.Globalization.CultureInfo.InvariantCulture))));
         }
-        return new(result, total, page, PageSize, devices);
+        return new(result, total, page, pageSize, devices);
     }
 
     private static string? TagValue(JsonElement? value) => value is not { } element || element.ValueKind == JsonValueKind.Null
@@ -343,6 +344,7 @@ internal sealed partial class RemoteInventoryService(RemoteInventorySettings set
 }
 
 internal sealed class DeviceInventoryEndpoint;
+internal sealed class AdminInventoryEndpoint;
 
 internal static class RemoteInventoryEndpoints
 {
@@ -354,7 +356,7 @@ internal static class RemoteInventoryEndpoints
             var result = await service.CreatePseudoAsync(request, ct);
             return TypedResults.Created($"/api/v1/releases/{result.ReleaseId}", result);
         }).WithName("CreateRemotePseudoRelease").WithTags("Remote inventory")
-          .WithSummary("Create a pseudo release and link selected uploaded device records")
+          .WithSummary("Create or extend a pseudo release and link selected uploaded device records")
           .WithDescription("Snapshot versions and Catalog identities are checked atomically. Device file bytes are not verified; identical retries return the saved outcome.")
           .Produces<PseudoReleaseOutcome>(201).ProducesProblem(400).ProducesProblem(409).ProducesProblem(412);
         app.MapPost("/api/v1/remote-inventory/batches", async (RemoteInventoryBatchRequest request,
@@ -364,14 +366,31 @@ internal static class RemoteInventoryEndpoints
             .WithName("UploadRemoteInventoryBatch").WithTags("Remote inventory")
             .WithSummary("Upsert a bounded batch of scanner metadata using the device credential")
             .Produces<RemoteInventoryBatchResponse>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(409);
-        app.MapGet("/api/v1/remote-inventory", async (int? page, string? q, string? device, string? match, string? sort, string? order, IRemoteInventoryService service, CancellationToken ct) =>
+        app.MapPost("/api/v1/remote-inventory/admin-batches", async (RemoteInventoryBatchRequest request,
+            IRemoteInventoryService service, CancellationToken ct) =>
+            TypedResults.Ok(await service.SaveAsync(request, ct)))
+            .WithMetadata(new AdminInventoryEndpoint())
+            .WithName("AdminUploadRemoteInventoryBatch").WithTags("Remote inventory")
+            .WithSummary("Upsert a bounded scanner metadata batch using administrator authentication")
+            .Produces<RemoteInventoryBatchResponse>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(409);
+        app.MapGet("/api/v1/remote-inventory/source", (RemoteInventorySettings settings) =>
+        {
+            if (!settings.Enabled || settings.OwnerId is not { } owner || settings.DeviceId is not { } device)
+                throw new ApiRequestException(409, "remote_inventory_not_configured", "Remote inventory is not configured on the server.");
+            return TypedResults.Ok(new RemoteInventorySource(owner, device));
+        })
+            .WithName("GetRemoteInventorySource").WithTags("Remote inventory")
+            .WithSummary("Get the configured scanner identity using administrator authentication")
+            .Produces<RemoteInventorySource>().ProducesProblem(401).ProducesProblem(409);
+        app.MapGet("/api/v1/remote-inventory", async (int? page, int? pageSize, string? q, string? device, string? match, string? sort, string? order, IRemoteInventoryService service, CancellationToken ct) =>
         {
             if (order is not (null or "asc" or "desc"))
                 throw new ApiRequestException(400, "validation_failed", "Inventory order must be asc or desc.");
-            return TypedResults.Ok(await service.BrowseAsync(page ?? 1, q, device, match, sort, order == "desc", ct));
+            return TypedResults.Ok(await service.BrowseAsync(page ?? 1, pageSize ?? 25, q, device, match, sort, order == "desc", ct));
         })
             .WithName("BrowseRemoteInventory").WithTags("Remote inventory")
             .WithSummary("Browse historical remote scanner records with administrator authentication")
+            .WithDescription("Page size defaults to 25 and may be between 1 and 100.")
             .Produces<RemoteInventoryPage>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(409);
         app.MapPost("/api/v1/remote-inventory/match-proposals", async (RemoteMatchProposalsRequest request,
             IRemoteInventoryService service, CancellationToken ct) => TypedResults.Ok(await service.ProposalsAsync(request, ct)))

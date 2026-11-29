@@ -88,39 +88,14 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
             basis = EnrichmentMatchBasis.MetadataSearch;
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("https://api.sonovault.now" + path));
-        request.Headers.Add("x-api-key", apiKey);
-        request.Headers.Accept.ParseAdd("application/json");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        var token = timeout.Token;
         try
         {
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            using var document = await ReadAsync(path, ct).ConfigureAwait(false);
             var retrieved = DateTimeOffset.UtcNow;
-            if (response.StatusCode == HttpStatusCode.NotFound && basis != EnrichmentMatchBasis.MetadataSearch)
+            if (document is null && basis != EnrichmentMatchBasis.MetadataSearch)
                 return new("sonovault", query, retrieved, [], []);
-            if (!response.IsSuccessStatusCode)
-                throw new SonoVaultLookupException(response.StatusCode switch
-                {
-                    HttpStatusCode.Unauthorized => "authentication_failed",
-                    HttpStatusCode.Forbidden => "access_denied",
-                    HttpStatusCode.TooManyRequests => "rate_limited",
-                    _ => "upstream_failed"
-                }, $"SonoVault lookup failed (HTTP {(int)response.StatusCode}). No automatic retry.", response.StatusCode);
-            if (response.Content.Headers.ContentLength > MaximumResponseBytes)
-                throw new SonoVaultLookupException("invalid_response", "SonoVault response exceeds the lookup size limit.");
-            await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            using var buffer = new MemoryStream();
-            var bytes = new byte[8192];
-            int read;
-            while ((read = await stream.ReadAsync(bytes, token).ConfigureAwait(false)) != 0)
-            {
-                if (buffer.Length + read > MaximumResponseBytes)
-                    throw new SonoVaultLookupException("invalid_response", "SonoVault response exceeds the lookup size limit.");
-                buffer.Write(bytes, 0, read);
-            }
-            using var document = JsonDocument.Parse(buffer.ToArray());
+            if (document is null)
+                throw new SonoVaultLookupException("upstream_failed", "SonoVault search failed (HTTP 404).", HttpStatusCode.NotFound);
             var root = document.RootElement;
             var warnings = new List<string>();
             var tracks = basis == EnrichmentMatchBasis.MetadataSearch
@@ -135,6 +110,14 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
                 EnrichmentEntityKind.Release => MapRelease(track, query, basis, retrieved),
                 _ => MapNamedEntity(track, query, basis, retrieved)
             }).ToArray();
+            if (query.EntityKind == EnrichmentEntityKind.Recording && basis != EnrichmentMatchBasis.MetadataSearch)
+            {
+                var candidate = candidates.Single();
+                var links = await FindTrackLinksAsync(candidate.CandidateId, ct).ConfigureAwait(false);
+                candidates = [candidate with { Metadata = candidate.Metadata with { ExternalLinks = links },
+                    Evidence = candidate.Evidence.Append(new(EnrichmentField.ExternalLinks, "sonovault", candidate.CandidateId,
+                        null, DateTimeOffset.UtcNow, "Public platform links reported by SonoVault; not independently verified canonical identities.")).ToArray() }];
+            }
             if (query.EntityKind == EnrichmentEntityKind.Release)
             {
                 candidates = candidates.OrderBy(c => c.Match.Conflicts.Count).ToArray();
@@ -168,6 +151,52 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
         { throw new SonoVaultLookupException("unavailable", "SonoVault could not be reached. No automatic retry.", inner: ex); }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
         { throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid metadata response.", inner: ex); }
+    }
+
+    private async Task<JsonDocument?> ReadAsync(string path, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("https://api.sonovault.now" + path));
+        request.Headers.Add("x-api-key", apiKey);
+        request.Headers.Accept.ParseAdd("application/json");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+            throw new SonoVaultLookupException(response.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized => "authentication_failed",
+                HttpStatusCode.Forbidden => "access_denied",
+                HttpStatusCode.TooManyRequests => "rate_limited",
+                _ => "upstream_failed"
+            }, $"SonoVault lookup failed (HTTP {(int)response.StatusCode}). No automatic retry.", response.StatusCode);
+        if (response.Content.Headers.ContentLength > MaximumResponseBytes)
+            throw new SonoVaultLookupException("invalid_response", "SonoVault response exceeds the lookup size limit.");
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var bytes = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(bytes, timeout.Token).ConfigureAwait(false)) != 0)
+        {
+            if (buffer.Length + read > MaximumResponseBytes)
+                throw new SonoVaultLookupException("invalid_response", "SonoVault response exceeds the lookup size limit.");
+            buffer.Write(bytes, 0, read);
+        }
+        return JsonDocument.Parse(buffer.ToArray());
+    }
+
+    private async Task<IReadOnlyList<EnrichmentExternalLink>> FindTrackLinksAsync(string id, CancellationToken ct)
+    {
+        using var document = await ReadAsync($"/v1/tracks/links?id={id}", ct).ConfigureAwait(false)
+            ?? throw new SonoVaultLookupException("invalid_response", "SonoVault returned no platform-link response for the selected track.");
+        var root = document.RootElement;
+        if (PositiveId(root.GetProperty("track_id")) != id)
+            throw new SonoVaultLookupException("invalid_response", "SonoVault platform links identify a different track.");
+        var links = root.GetProperty("links").EnumerateArray().Select(link => new EnrichmentExternalLink(
+            Text(link, "source")!, Text(link, "external_id")!, Text(link, "url")!)).ToArray();
+        if (links.Length > 100 || links.Any(link => !SonoVaultExternalLinks.Valid(link)))
+            throw new SonoVaultLookupException("invalid_response", "SonoVault returned invalid public platform links.");
+        return links.Distinct().ToArray();
     }
 
     private static EnrichmentCandidate MapRelease(JsonElement release, EnrichmentQuery query,
@@ -241,8 +270,10 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
             TextValues(release, "musicbrainz_release_ids"), TextValues(release, "musicbrainz_release_group_ids"));
         var reference = new EnrichmentReference("sonovault", id.ToString(CultureInfo.InvariantCulture));
         var metadata = new EnrichmentMetadata(Name: title, LabelName: label, CatalogNumber: selected?.CatalogNumber,
-            ExternalReferences: [reference], Credits: credits, ReleaseDetails: details);
+            ExternalReferences: [reference], Credits: credits, ReleaseDetails: details,
+            ExternalLinks: SonoVaultExternalLinks.ForRelease(details));
         var fields = new List<EnrichmentField> { EnrichmentField.Name, EnrichmentField.ExternalReferences, EnrichmentField.ReleaseDetails };
+        if (metadata.ExternalLinks is { Count: > 0 }) fields.Add(EnrichmentField.ExternalLinks);
         if (label is not null) fields.Add(EnrichmentField.LabelName);
         if (selected?.CatalogNumber is not null) fields.Add(EnrichmentField.CatalogNumber);
         if (credits.Count > 0) fields.Add(EnrichmentField.Credits);

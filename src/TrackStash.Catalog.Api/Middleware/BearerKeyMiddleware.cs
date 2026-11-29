@@ -16,7 +16,8 @@ internal sealed class BearerKeyMiddleware
         _keyHash = key.Length == 0 ? null : SHA256.HashData(Encoding.UTF8.GetBytes(key));
     }
 
-    public async Task InvokeAsync(HttpContext context, IAdminSessions sessions, TrustedProxyIdentity proxyIdentity, RemoteInventorySettings remoteInventory)
+    public async Task InvokeAsync(HttpContext context, IAdminSessions sessions, TrustedProxyIdentity proxyIdentity,
+        RemoteInventorySettings remoteInventory, IServiceProvider services)
     {
         var request = context.Request;
         if (context.GetEndpoint()?.Metadata.GetMetadata<DeviceInventoryEndpoint>() is not null)
@@ -36,6 +37,31 @@ internal sealed class BearerKeyMiddleware
             await _next(context);
             return;
         }
+        if (request.Headers.ContainsKey(CatalogCliSettings.Header))
+        {
+            var settings = services.GetService<CatalogCliSettings>();
+            if (settings is null)
+            {
+                await ApiErrors.WriteAsync(context, 401, "unauthorized", "CLI authentication is not configured");
+                return;
+            }
+            var result = await services.GetRequiredService<CatalogCliAuthentication>().AuthenticateAsync(context, settings);
+            if (result != CatalogCliResult.Allowed)
+            {
+                var status = result == CatalogCliResult.Unavailable ? 503 : result == CatalogCliResult.Forbidden ? 403 : 401;
+                await ApiErrors.WriteAsync(context, status, "unauthorized", "CLI authentication was not accepted");
+                return;
+            }
+            if (!(HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method))
+                && !await RequireSameOriginAsync(context)) return;
+            if (context.GetEndpoint()?.Metadata.GetMetadata<AdminInventoryEndpoint>() is not null)
+            {
+                var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+                if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = 1024 * 1024;
+            }
+            await _next(context);
+            return;
+        }
         var hasAuthorization = request.Headers.ContainsKey("Authorization");
         var safeMethod = HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)
             || HttpMethods.IsOptions(request.Method);
@@ -47,6 +73,11 @@ internal sealed class BearerKeyMiddleware
 
         if (hasAuthorization ? HasValidKey(request) : sessionEndpoint || cookieAuthenticated || proxyAuthenticated)
         {
+            if (context.GetEndpoint()?.Metadata.GetMetadata<AdminInventoryEndpoint>() is not null)
+            {
+                var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+                if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = 1024 * 1024;
+            }
             await _next(context);
             return;
         }
