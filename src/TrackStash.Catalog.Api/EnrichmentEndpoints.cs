@@ -1,5 +1,6 @@
 using TrackStash.Catalog.Application;
 using TrackStash.Catalog.Api.Middleware;
+using System.Globalization;
 using System.Text.Json;
 
 namespace TrackStash.Catalog.Api;
@@ -12,6 +13,11 @@ public sealed record ApplyEnrichmentReviewRequest(IReadOnlyList<string> Fields, 
 public sealed record ApplyEnrichmentBatchRequest(IReadOnlyList<EnrichmentBatchSelection> Selections, string Reason, bool Confirmed);
 /// <summary>Fetch a selected Release and optional SonoVault edition for track matching against the original catalog snapshot.</summary>
 public sealed record CreateEnrichmentBatchRequest(string CandidateId, string CatalogVersion, string? EditionId = null);
+/// <summary>Explicitly accept a SonoVault label identity after comparing candidates.</summary>
+public sealed record AcceptLabelSonoVaultRequest(string CandidateId, bool Confirmed);
+/// <summary>One read-only page of Releases reported for a SonoVault Label candidate.</summary>
+public sealed record LabelCandidateReleasePage(string LabelId, string CatalogVersion, string CandidateId,
+    IReadOnlyList<SonoVaultLabelRelease> Items, string? NextCursor, DateTimeOffset RetrievedAt);
 
 internal static class EnrichmentEndpoints
 {
@@ -133,6 +139,59 @@ internal static class EnrichmentEndpoints
     public static void MapEnrichment(this WebApplication app)
     {
         MapReviews(app);
+        app.MapDelete("/api/v1/labels/{id}/enrichment/sonovault/identities/{candidateId}",
+            async (string id, string candidateId, HttpContext context, ILabelSonoVaultService service, CancellationToken ct) =>
+            {
+                var result = await service.RemoveAsync(id, LabelRequests.ExpectedVersion(context.Request), candidateId, ct);
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.Headers.ETag = LabelRequests.ETag(result.Version);
+                return TypedResults.Ok(result);
+            }).WithName("RemoveLabelSonoVaultIdentity").WithTags("Enrichment")
+            .WithSummary("Remove a SonoVault label identity")
+            .WithDescription("Requires the label's current If-Match. Removes only the selected identity, records the removal, and preserves label details. No provider request.")
+            .Produces<LabelSonoVaultRemovalOutcome>().ProducesProblem(400).ProducesProblem(404)
+            .ProducesProblem(409).ProducesProblem(412).ProducesProblem(428);
+        app.MapPost("/api/v1/labels/{id}/enrichment/sonovault/accept",
+            async (string id, HttpContext context, ILabelSonoVaultService service, CancellationToken ct) =>
+            {
+                var version = LabelRequests.ExpectedVersion(context.Request);
+                var fields = await LabelRequests.FieldsAsync(context.Request, "application/json", ct, ["candidateId", "confirmed"]);
+                if (!fields.TryGetValue("candidateId", out var candidate) || candidate.ValueKind != JsonValueKind.String ||
+                    !fields.TryGetValue("confirmed", out var confirmed) || confirmed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new ApiRequestException(400, "validation_failed", "candidateId and boolean confirmation are required.");
+                var result = await service.AcceptAsync(id, version, candidate.GetString()!, confirmed.GetBoolean(), ct);
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.Headers.ETag = LabelRequests.ETag(result.Version);
+                return TypedResults.Ok(result);
+            }).WithName("AcceptLabelSonoVaultIdentity").WithTags("Enrichment")
+            .WithSummary("Accept a selected SonoVault label identity")
+            .WithDescription("Fetches the selected candidate, verifies the original label ETag and identity ownership, and saves an accepted observation. Existing label fields are preserved.")
+            .Accepts<AcceptLabelSonoVaultRequest>("application/json").Produces<LabelSonoVaultOutcome>()
+            .ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(412).ProducesProblem(428)
+            .ProducesProblem(429).ProducesProblem(502).ProducesProblem(503).ProducesProblem(504);
+        app.MapPost("/api/v1/labels/{id}/enrichment/sonovault/candidates/{candidateId}/releases",
+            async (string id, string candidateId, HttpContext context, ILabelService labels,
+                ISonoVaultLabelReleaseLookup provider, CancellationToken ct) =>
+            {
+                if (!long.TryParse(candidateId, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ||
+                    number <= 0 || candidateId != number.ToString(CultureInfo.InvariantCulture))
+                    throw new ApiRequestException(400, "validation_failed", "The SonoVault Label ID must be a positive integer.");
+                if (context.Request.Query.Keys.Any(key => key != "cursor") ||
+                    context.Request.Query.TryGetValue("cursor", out var cursors) && cursors.Count != 1)
+                    throw new ApiRequestException(400, "validation_failed", "Supply at most one cursor.");
+                var cursor = context.Request.Query.TryGetValue("cursor", out var value) ? value[0] : null;
+                if (cursor is not null && (string.IsNullOrWhiteSpace(cursor) || cursor.Length > 2048))
+                    throw new ApiRequestException(400, "validation_failed", "The SonoVault cursor is invalid.");
+                var label = await labels.GetAsync(id, ct)
+                    ?? throw new EnrichmentRequestException("label_not_found", "Catalog Label was not found.");
+                var page = await provider.GetLabelReleasesAsync(candidateId, cursor, ct);
+                context.Response.Headers.CacheControl = "no-store";
+                return TypedResults.Ok(new LabelCandidateReleasePage(id, label.Version, candidateId, page.Items, page.NextCursor, page.RetrievedAt));
+            }).WithName("ListSonoVaultLabelCandidateReleases").WithTags("Enrichment")
+            .WithSummary("Inspect Releases reported for a SonoVault Label candidate")
+            .WithDescription("One provider request per page. Reported Releases and Label IDs are evidence only; no identity or metadata is saved.")
+            .Produces<LabelCandidateReleasePage>().ProducesProblem(400).ProducesProblem(404)
+            .ProducesProblem(429).ProducesProblem(502).ProducesProblem(503).ProducesProblem(504);
         app.MapPost("/api/v1/recordings/{id}/enrichment/beatport",
             async (string id, HttpContext context, IRecordingEnrichmentService service, CancellationToken ct) =>
             {
@@ -168,12 +227,21 @@ internal static class EnrichmentEndpoints
             app.MapPost($"/api/v1/{resource}/{{id}}/enrichment/sonovault",
                 async (string id, HttpContext context, INamedEntityEnrichmentService service, CancellationToken ct) =>
                 {
+                    if (context.Request.Query.TryGetValue("cursor", out var cursors) && cursors.Count != 1)
+                        throw new ApiRequestException(400, "validation_failed", "Supply at most one cursor.");
+                    if (context.Request.Query.TryGetValue("byName", out var byNameValues) &&
+                        (kind != EnrichmentEntityKind.Label || byNameValues.Count != 1 ||
+                         !bool.TryParse(byNameValues[0], out _)))
+                        throw new ApiRequestException(400, "validation_failed", "byName must be a single boolean for Label lookup.");
+                    var byName = context.Request.Query.TryGetValue("byName", out var byNameQuery) &&
+                        bool.Parse(byNameQuery[0]!);
                     context.Response.Headers.CacheControl = "no-store";
-                    return TypedResults.Ok(await service.FindAsync(kind, id, "sonovault", ct));
+                    return TypedResults.Ok(await service.FindAsync(kind, id, "sonovault", ct,
+                        cursor: context.Request.Query.TryGetValue("cursor", out var cursor) ? cursor[0] : null, lookupByName: byName));
                 })
                 .WithName($"Lookup{kind}SonoVaultEnrichment").WithTags("Enrichment")
                 .WithSummary($"Explicitly look up SonoVault metadata for a canonical {kind} without modifying it")
-                .WithDescription("Uses the catalog name and provider identities, never private profile notes. At most one provider request; no accepted links or saved metadata.")
+                .WithDescription("Uses the catalog name and provider identities, never private profile notes. At most one provider request; Label searches may use byName=true and the previous nextCursor as cursor. No accepted links or saved metadata.")
                 .Produces<EnrichmentLookup>().ProducesProblem(400).ProducesProblem(404)
                 .ProducesProblem(429).ProducesProblem(502).ProducesProblem(503).ProducesProblem(504);
         }

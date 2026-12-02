@@ -179,6 +179,7 @@ public sealed class SonoVaultEnrichmentProviderTests
         var details = candidate.Metadata.ReleaseDetails!;
         Assert.Equal("2020-01-01", details.ReportedReleaseDate);
         Assert.Equal("year", Assert.Single(details.Editions).DatePrecision);
+        Assert.Equal("3", details.Editions[0].LabelId);
         Assert.Equal(["edition-mbid"], details.MusicBrainzReleaseIds);
         Assert.Equal(["group-mbid"], details.MusicBrainzReleaseGroupIds);
         Assert.Single(candidate.Metadata.ExternalReferences!);
@@ -328,6 +329,61 @@ public sealed class SonoVaultEnrichmentProviderTests
         Assert.NotEmpty(result.Candidates[1].Match.Conflicts);
         Assert.Contains(result.Warnings, w => w.Contains("first page"));
         Assert.DoesNotContain(result.Warnings, w => w.Contains("Mix names"));
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Fact]
+    public async Task Label_search_cursor_fetches_one_explicit_page_and_exposes_the_next_cursor()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.OK)
+        {
+            Content = Json("""{"results":[{"id":12,"name":"4LIFE RECORDS"}],"next_cursor":"next/+="}""")
+        });
+        using var http = new HttpClient(handler);
+        var result = await new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(
+            Query() with { EntityKind = EnrichmentEntityKind.Label, Name = "4LIFE RECORDS", ExternalReferences = [], LookupCursor = "first/+=" });
+        Assert.Equal("/v1/labels/search?name=4LIFE%20RECORDS&limit=10&cursor=first%2F%2B%3D", handler.Uri!.PathAndQuery);
+        Assert.Equal("next/+=" , result.NextCursor);
+        Assert.Equal("12", Assert.Single(result.Candidates).CandidateId);
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Fact]
+    public async Task Repeated_label_cursor_is_an_explicit_provider_failure()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.OK)
+            { Content = Json("""{"results":[],"next_cursor":"repeat"}""") });
+        using var http = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<SonoVaultLookupException>(() =>
+            new SonoVaultEnrichmentProvider(http, "test-key").FindAsync(
+                Query() with { EntityKind = EnrichmentEntityKind.Label, Name = "Label", ExternalReferences = [], LookupCursor = "repeat" }).AsTask());
+        Assert.Equal("invalid_response", error.Code);
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Fact]
+    public async Task Label_release_page_exposes_reported_release_and_label_identity_without_writes_or_fanout()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.OK)
+        {
+            Content = Json("""{"results":[{"id":99,"title":"Release","label":{"id":8,"name":"Label"}}],"next_cursor":"next"}""")
+        });
+        using var http = new HttpClient(handler);
+        var page = await new SonoVaultEnrichmentProvider(http, "test-key").GetLabelReleasesAsync("8", "before/+", CancellationToken.None);
+        Assert.Equal("/v1/labels/8/releases?limit=25&cursor=before%2F%2B", handler.Uri!.PathAndQuery);
+        Assert.Equal("next", page.NextCursor);
+        Assert.Equal(new SonoVaultLabelRelease("99", "Release", "8"), Assert.Single(page.Items));
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Fact]
+    public async Task Label_release_page_rate_limit_stops_without_retry()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.TooManyRequests));
+        using var http = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<SonoVaultLookupException>(() =>
+            new SonoVaultEnrichmentProvider(http, "test-key").GetLabelReleasesAsync("8", null));
+        Assert.Equal("rate_limited", error.Code);
         Assert.Equal(1, handler.Count);
     }
 

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, LinearProgress, MenuItem, Stack, Table, TableBody, TableCell,
   TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material'
@@ -123,6 +123,7 @@ function TrackRows({ filter, view, context, grouped, label, onPage }: {
   const shown = columns(context, grouped, (data.page - 1) * data.pageSize)
   return <>
     {!data.total && <Typography>{view.q.trim() ? 'No tracks match this search.' : 'No tracks recorded.'}</Typography>}
+    <Pager page={view.page} total={data.total} onPage={onPage} />
     <Box sx={{ overflowX: 'auto', width: '100%', minWidth: 0, contain: 'inline-size' }}><Table size="small" aria-label={label}>
       <TableHead><TableRow><TableCell>Details</TableCell>{shown.map(column => <TableCell key={column.id}>{column.header}</TableCell>)}</TableRow></TableHead>
       <TableBody>{data.items.map((track, index) => {
@@ -152,26 +153,32 @@ export function TrackList({ filter, context, view, onChange, label, groupByRecor
 }) {
   const [search, setSearch] = useState(view.q)
   const [appliedSearch, setAppliedSearch] = useState(view.q)
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   if (appliedSearch !== view.q) { setAppliedSearch(view.q); setSearch(view.q) }
   useEffect(() => {
     if (search === view.q) return
-    const timer = setTimeout(() => onChange({ ...view, q: search, page: 1 }), 300)
-    return () => clearTimeout(timer)
+    searchTimer.current = setTimeout(() => onChange({ ...view, q: search, page: 1 }), 300)
+    return () => clearTimeout(searchTimer.current)
   }, [search, view, onChange])
+  const change = (next: TrackView) => {
+    clearTimeout(searchTimer.current)
+    onChange(next)
+  }
   const sorts = trackSorts.filter(s => s.value !== 'order' || context === 'release')
   return <Stack spacing={2} sx={{ minWidth: 0 }}>
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
       <TextField label="Search tracks" value={search} onChange={e => setSearch(e.target.value)} slotProps={{ htmlInput: { maxLength: 200 } }} sx={{ flex: { sm: '1 1 320px' }, minWidth: 0 }}
         helperText="Title, mix, ISRC, release or Artist; every word must match" />
-      <TextField select label="Sort tracks" value={view.sort} onChange={e => onChange({ ...view, sort: e.target.value, page: 1 })} sx={{ flex: { sm: '0 0 240px' } }}>
+      <TextField select label="Sort tracks" value={view.sort} onChange={e => change({ ...view, q: search, sort: e.target.value, page: 1 })} sx={{ flex: { sm: '0 0 240px' } }}>
         {sorts.map(sort => <MenuItem key={sort.value} value={sort.value}>{sort.label}</MenuItem>)}
       </TextField>
-      <TextField select label="Media coverage" value={view.media ?? ''} onChange={e => onChange({ ...view, media: e.target.value, page: 1 })} sx={{ flex: { sm: '0 0 220px' } }}>
+      <TextField select label="Media coverage" value={view.media ?? ''} onChange={e => change({ ...view, q: search, media: e.target.value, page: 1 })} sx={{ flex: { sm: '0 0 220px' } }}>
         <MenuItem value="">All tracks</MenuItem><MenuItem value="none">No linked media</MenuItem><MenuItem value="linked">Has linked media</MenuItem>
       </TextField>
     </Stack>
     <Typography variant="caption" color="text.secondary">Linked copies include historical scanner records and do not verify current file availability.</Typography>
-    <TrackRows filter={filter} view={view} context={context} grouped={groupByRecording} label={label} onPage={page => onChange({ ...view, page })} />
+    <TrackRows filter={filter} view={view} context={context} grouped={groupByRecording} label={label}
+      onPage={page => change({ ...view, q: search, page: search === view.q ? page : 1 })} />
   </Stack>
 }
 

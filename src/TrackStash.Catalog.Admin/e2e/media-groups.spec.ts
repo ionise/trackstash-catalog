@@ -1,5 +1,40 @@
 import { expect, test } from '@playwright/test'
 
+test('media pagination above and below groups retains filters', async ({ page }) => {
+  await page.route('**/api/v1/media?*', route => {
+    const query = new URL(route.request().url()).searchParams
+    const pageNumber = Number(query.get('page'))
+    return route.fulfill({ json: {
+      items: [], groups: [{ key: `group-${pageNumber}`, name: `Group ${pageNumber}`, libraries: ['library'],
+        fileCount: 1, canAssociateRelease: false }], total: 26, groupTotal: 26, page: pageNumber, pageSize: 25,
+      libraries: ['library'], libraryNames: {}, warnings: [],
+    } })
+  })
+  await page.goto('/admin/#/media')
+  await page.getByLabel('API key').fill('test-only-browser-key-not-a-production-secret')
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await page.getByLabel('Filter label', { exact: true }).fill('Test Label')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const groups = page.getByRole('table', { name: 'Media groups' })
+  await expect(groups).toContainText('Group 1')
+  const next = page.getByRole('button', { name: 'Next', exact: true })
+  await expect(next).toHaveCount(2)
+  const bounds = (await groups.boundingBox())!
+  expect((await next.first().boundingBox())!.y).toBeLessThan(bounds.y)
+  expect((await next.last().boundingBox())!.y).toBeGreaterThan(bounds.y + bounds.height)
+  const request = page.waitForRequest(request => {
+    if (!request.url().includes('/api/v1/media?')) return false
+    const query = new URL(request.url()).searchParams
+    return query.get('page') === '2' && query.get('label') === 'Test Label'
+  })
+  await next.first().click()
+  await request
+  await expect(groups).toContainText('Group 2')
+  await page.getByRole('button', { name: 'Previous', exact: true }).last().click()
+  await expect(groups).toContainText('Group 1')
+  await expect(page.getByLabel('Filter label', { exact: true })).toHaveValue('Test Label')
+})
+
 for (const stale of [false, true]) {
   test(`Grouped media browsing and Release association ${stale ? 'reports stale group' : 'saves explicit intent'}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -43,12 +78,23 @@ for (const stale of [false, true]) {
     const groups = page.getByRole('table', { name: 'Media groups' })
     await expect(groups).toBeVisible()
     await expect(groups).toContainText('Travel collection, DJ selections, Archive')
-    await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+    const next = page.getByRole('button', { name: 'Next', exact: true })
+    await expect(next).toHaveCount(2)
+    await expect(next.first()).toBeDisabled()
+    await expect(next.last()).toBeDisabled()
+    const bounds = (await groups.boundingBox())!
+    expect((await next.first().boundingBox())!.y).toBeLessThan(bounds.y)
+    expect((await next.last().boundingBox())!.y).toBeGreaterThan(bounds.y + bounds.height)
     await page.getByRole('button', { name: 'Organise Release Fixture release' }).click()
     await page.getByRole('checkbox', { name: 'Show individual file reviews (advanced)' }).check()
     await expect(page.getByRole('table', { name: 'Media inventory' })).toContainText('Travel collection')
-    await expect(page.getByRole('table', { name: 'Media inventory' })).not.toContainText('secret-detail-only')
-    await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
+    const path = page.getByRole('table', { name: 'Media inventory' }).getByText('/secret-detail-only/tune.aiff', { exact: true })
+    await expect(path).not.toBeVisible()
+    await page.getByRole('button', { name: 'File metadata 42' }).click()
+    await expect(path).toBeVisible()
+    await page.getByRole('button', { name: 'File metadata 42' }).click()
+    await expect(next.first()).toBeEnabled()
+    await expect(next.last()).toBeEnabled()
     expect(prepares).toBe(0)
     await page.getByRole('button', { name: 'Release association only (without track links)' }).click()
     await page.getByRole('button', { name: 'Find Catalog Releases' }).click()

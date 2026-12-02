@@ -4,14 +4,14 @@ namespace TrackStash.Catalog.Application;
 public interface INamedEntityEnrichmentService
 {
     ValueTask<EnrichmentLookup> FindAsync(EnrichmentEntityKind kind, string id, string providerId, CancellationToken ct = default,
-        string? candidateId = null, string? editionId = null);
+        string? candidateId = null, string? editionId = null, string? cursor = null, bool lookupByName = false);
 }
 
 public sealed class NamedEntityEnrichmentService(IArtistService artists, ILabelService labels, IReleaseService releases,
     IEnumerable<IEnrichmentProvider> providers) : INamedEntityEnrichmentService
 {
     public async ValueTask<EnrichmentLookup> FindAsync(EnrichmentEntityKind kind, string id, string providerId, CancellationToken ct = default,
-        string? candidateId = null, string? editionId = null)
+        string? candidateId = null, string? editionId = null, string? cursor = null, bool lookupByName = false)
     {
         EnrichmentQuery query;
         if (kind == EnrichmentEntityKind.Artist)
@@ -41,8 +41,16 @@ public sealed class NamedEntityEnrichmentService(IArtistService artists, ILabelS
                 labelNames, candidateId, editionId, release.PublishDate, release.MusicalMetadata);
         }
         else throw new NotSupportedException("Named entity enrichment supports Artists, Labels and Releases only.");
-        if (kind != EnrichmentEntityKind.Release && (candidateId is not null || editionId is not null))
-            throw new EnrichmentRequestException("enrichment_query_incomplete", "Only Release lookups support candidate and edition selection.");
+        if (kind == EnrichmentEntityKind.Artist && candidateId is not null || kind != EnrichmentEntityKind.Release && editionId is not null)
+            throw new EnrichmentRequestException("enrichment_query_incomplete", "Candidate selection is supported for Labels and Releases; editions are only supported for Releases.");
+        if (lookupByName && (kind != EnrichmentEntityKind.Label || providerId != "sonovault" || candidateId is not null))
+            throw new EnrichmentRequestException("enrichment_query_incomplete", "Name search is only supported for SonoVault Labels.");
+        if (cursor is not null && (kind != EnrichmentEntityKind.Label || providerId != "sonovault" || candidateId is not null ||
+            string.IsNullOrWhiteSpace(cursor) || cursor.Length > 2048 ||
+            !lookupByName && query.ExternalReferences.Any(r => r.Source == "sonovault")))
+            throw new EnrichmentRequestException("enrichment_query_incomplete", "A cursor is only valid for a SonoVault Label name search.");
+        if (kind == EnrichmentEntityKind.Label)
+            query = query with { LookupCandidateId = candidateId, LookupCursor = cursor, LookupByName = lookupByName };
         return await EnrichmentLookupRunner.FindAsync(query, providerId, providers, ct).ConfigureAwait(false);
     }
 }

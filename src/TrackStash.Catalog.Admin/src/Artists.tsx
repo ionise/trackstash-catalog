@@ -70,6 +70,7 @@ function ArtistPage({ page, search, role, labelId, media, sort, initial, onPage 
         <TableCell>{artist.recordingCount ? `${artist.coveredRecordingCount} / ${artist.recordingCount}` : 'No recordings'}</TableCell>
       </TableRow>)}</TableBody>
     </Table></Box>
+    <Pager page={page} total={data.total} onPage={onPage} />
   </>
 }
 function RoleFilter({ value, onChange }: { value: string; onChange: (value: string) => void }) {

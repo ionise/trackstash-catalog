@@ -282,7 +282,7 @@ export interface EnrichmentMetadata {
     musicBrainzReleaseIds?: string[] | null; musicBrainzReleaseGroupIds?: string[] | null
     editions: { id: string; source: string; externalId: string; title: string | null; format: string | null
       releaseDate: string | null; datePrecision: string | null; catalogNumber: string | null
-      barcode: string | null; labelName: string | null; trackCount: number | null }[]
+      barcode: string | null; labelName: string | null; labelId?: string | null; trackCount: number | null }[]
     tracks: { id: string; title: string; isrc: string | null; discNumber: number | null; trackNumber: number | null
       credits: { name: string; role: string }[] }[]
   } | null
@@ -290,12 +290,12 @@ export interface EnrichmentMetadata {
   credits: { name: string; role: string; reference: { source: string; externalId: string } | null }[] | null
 }
 export interface EnrichmentLookup {
-  providerId: string; retrievedAt: string; sourceVersion?: string | null
+  providerId: string; retrievedAt: string; sourceVersion?: string | null; nextCursor?: string | null
   query: { catalogId: string; catalogVersion: string; name: string | null; mixName: string | null
     isrc: string | null; durationMs: number | null; artistNames: string[]
     labelNames?: string[] | null; labelName?: string | null; catalogNumber?: string | null
     catalogPublishDate?: string | null; lookupCandidateId?: string | null; lookupEditionId?: string | null
-    catalogMusicalMetadata?: CatalogMusicalMetadata | null
+    catalogMusicalMetadata?: CatalogMusicalMetadata | null; lookupByName?: boolean
     externalReferences?: { source: string; externalId: string }[] }
   candidates: { providerId: string; candidateId: string; editionId: string | null; revision: string | null
     match: { basis: string; explanation: string; conflicts: string[] }; metadata: EnrichmentMetadata
@@ -547,7 +547,7 @@ export function createCatalogClient(fetcher: typeof fetch = fetch) {
         sort: params.sort?.field ?? 'name',
         order: (params.sort?.order ?? 'ASC').toLowerCase(),
       })
-      for (const field of ['q', 'normalizedName', 'source', 'externalId', 'media']) {
+      for (const field of ['q', 'normalizedName', 'source', 'externalId', 'media', 'sonovault']) {
         const value: unknown = params.filter?.[field]
         if (typeof value === 'string' && value.trim()) query.set(field, value)
       }
@@ -850,6 +850,19 @@ export function createCatalogClient(fetcher: typeof fetch = fetch) {
       (await request(`/${encodeURIComponent(id)}/tracks?page=${page}&pageSize=25`, { signal }, 'releases')).json(),
   }
   const enrichmentClient = {
+    removeLabel: async (id: string, candidateId: string, etag: string, signal?: AbortSignal): Promise<void> => {
+      await request(`/${encodeURIComponent(id)}/enrichment/sonovault/identities/${encodeURIComponent(candidateId)}`, {
+        method: 'DELETE', headers: { 'If-Match': etag }, signal,
+      }, 'labels')
+    },
+    acceptLabel: async (id: string, candidateId: string, version: string, signal?: AbortSignal): Promise<{ alreadyAccepted: boolean }> => {
+      const bytes = new TextEncoder().encode(version)
+      const etag = `"${btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))}"`
+      return (await request(`/${encodeURIComponent(id)}/enrichment/sonovault/accept`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': etag },
+        body: JSON.stringify({ candidateId, confirmed: true }), signal,
+      }, 'labels')).json()
+    },
     prepareBatch: async (id: string, candidateId: string, catalogVersion: string, signal?: AbortSignal,
       provider: 'sonovault' | 'beatport' = 'beatport', editionId: string | null = null): Promise<EnrichmentBatchReview> => {
       const response = await request(`/${encodeURIComponent(id)}/enrichment/${provider}/track-reviews`, {
@@ -883,6 +896,12 @@ export function createCatalogClient(fetcher: typeof fetch = fetch) {
       }, 'enrichment-reviews')).json(),
     lookup: async (resource: 'recordings' | 'artists' | 'labels' | 'releases', id: string, signal?: AbortSignal, provider: 'sonovault' | 'beatport' = 'sonovault'): Promise<EnrichmentLookup> =>
       (await request(`/${encodeURIComponent(id)}/enrichment/${provider}`, { method: 'POST', signal }, resource)).json(),
+    labelLookupByName: async (id: string, signal?: AbortSignal): Promise<EnrichmentLookup> =>
+      (await request(`/${encodeURIComponent(id)}/enrichment/sonovault?byName=true`,
+        { method: 'POST', signal }, 'labels')).json(),
+    labelLookupPage: async (id: string, cursor: string, signal?: AbortSignal, byName = false): Promise<EnrichmentLookup> =>
+      (await request(`/${encodeURIComponent(id)}/enrichment/sonovault?${new URLSearchParams({ cursor, ...(byName ? { byName: 'true' } : {}) })}`,
+        { method: 'POST', signal }, 'labels')).json(),
     releaseCandidate: async (id: string, candidateId: string, editionId?: string, signal?: AbortSignal, provider: 'sonovault' | 'beatport' = 'sonovault'): Promise<EnrichmentLookup> => {
       const query = editionId === undefined ? '' : `?${new URLSearchParams({ editionId })}`
       return (await request(`/${encodeURIComponent(id)}/enrichment/${provider}/candidates/${encodeURIComponent(candidateId)}${query}`,

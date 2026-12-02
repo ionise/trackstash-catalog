@@ -99,6 +99,7 @@ public static class CatalogApiHost
         builder.Services.TryAddScoped<ITrackService, TrackService>();
         builder.Services.TryAddScoped<IRecordingEnrichmentService, RecordingEnrichmentService>();
         builder.Services.TryAddScoped<INamedEntityEnrichmentService, NamedEntityEnrichmentService>();
+        builder.Services.TryAddScoped<ILabelSonoVaultService, LabelSonoVaultService>();
         builder.Services.TryAddScoped<IEnrichmentApplyService, EnrichmentApplyService>();
         builder.Services.TryAddScoped<ISonoVaultImportService, SonoVaultImportService>();
         builder.Services.TryAddScoped<IMediaService, MediaService>();
@@ -124,9 +125,11 @@ public static class CatalogApiHost
         builder.Services.AddHttpClient(SonoVaultEnrichmentProvider.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
             .RedactLoggedHeaders(["x-api-key"])
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-        builder.Services.AddScoped<IEnrichmentProvider>(services => new SonoVaultEnrichmentProvider(
+        builder.Services.AddScoped(services => new SonoVaultEnrichmentProvider(
             services.GetRequiredService<IHttpClientFactory>().CreateClient(SonoVaultEnrichmentProvider.HttpClientName),
             builder.Configuration["CatalogApi:SonoVaultApiKey"]));
+        builder.Services.AddScoped<IEnrichmentProvider>(services => services.GetRequiredService<SonoVaultEnrichmentProvider>());
+        builder.Services.AddScoped<ISonoVaultLabelReleaseLookup>(services => services.GetRequiredService<SonoVaultEnrichmentProvider>());
         builder.Services.TryAddSingleton<BeatportBrokerClient>();
         builder.Services.TryAddSingleton<IBeatportBrokerClient>(services => services.GetRequiredService<BeatportBrokerClient>());
         builder.Services.TryAddScoped<IBeatportBackfillService, BeatportBackfillService>();

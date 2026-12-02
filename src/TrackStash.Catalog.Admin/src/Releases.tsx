@@ -49,6 +49,7 @@ function ReleasePage({ page, search, labelId, media, sort, onPage }: { page: num
   if (!data) return <LinearProgress aria-label="Loading catalog releases" />
   return <>
     {!data.total && <Typography>No catalog releases match this view.</Typography>}
+    <Pager page={page} total={data.total} onPage={onPage} />
     <Box sx={{ overflowX: 'auto', width: '100%', minWidth: 0, contain: 'inline-size' }}>
       <Table aria-label={labelId ? 'Label releases' : 'Catalog releases'}>
         <TableHead><TableRow><TableCell>Release</TableCell><TableCell>{labelId ? 'Primary artist' : 'Label'}</TableCell><TableCell>Catalog number</TableCell><TableCell>Publish date</TableCell><TableCell>Linked tracks</TableCell></TableRow></TableHead>

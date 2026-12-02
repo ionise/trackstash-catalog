@@ -2,11 +2,11 @@ import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { EntityBeatportBrowse } from './BeatportBrowse'
 import { NamedEntityEnrichment } from './RecordingEnrichment'
-import { beatportIdentities } from './catalog'
+import { beatportIdentities, enrichmentClient } from './catalog'
 import { LabelArtists } from './Artists'
 import type { ReactNode } from 'react'
 import {
-  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Divider,
+  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
   IconButton, Link, Stack, SvgIcon, Tab, Tabs, Tooltip, Typography,
 } from '@mui/material'
 import CameraAltIcon from '@mui/icons-material/CameraAlt'
@@ -62,6 +62,47 @@ function Favourite({ record }: { record: LabelRecord }) {
       Favourite
     </Button>
     {error && <Alert severity="error" sx={{ mt: 1 }} action={<Button onClick={() => { setError(''); refresh() }}>Reload label</Button>}>{error}</Alert>}
+  </Box>
+}
+
+function SonoVaultIdentity({ record }: { record: LabelRecord }) {
+  const [selected, setSelected] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const refresh = useRefresh()
+  const logout = useLogoutIfAccessDenied()
+  const identities = record.externalReferences?.filter(reference => reference.source === 'sonovault') ?? []
+  async function remove() {
+    if (!selected || busy) return
+    if (!record.etag) { setError('Reload the label before removing its identity.'); return }
+    setBusy(true); setError('')
+    try {
+      await enrichmentClient.removeLabel(record.id, selected, record.etag)
+      setSelected(undefined)
+      refresh()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'The identity could not be removed.')
+      void logout(failure)
+    } finally { setBusy(false) }
+  }
+  if (!identities.length) return null
+  return <Box component="section" aria-label="SonoVault identity">
+    <Typography variant="h6" component="h2">SonoVault identity</Typography>
+    {identities.map(reference => <Stack key={reference.externalId} direction="row" spacing={2} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+      <Typography>ID: {reference.externalId}</Typography>
+      <Button onClick={() => { setError(''); setSelected(reference.externalId) }}>Remove SonoVault identity {reference.externalId}</Button>
+    </Stack>)}
+    <Dialog open={selected !== undefined} onClose={() => { if (!busy) setSelected(undefined) }}>
+      <DialogTitle>Remove SonoVault identity?</DialogTitle>
+      <DialogContent>
+        <Typography>Remove ID {selected} from this label? Your label details will be preserved. You can search for and save a different identity afterwards.</Typography>
+        {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={busy} onClick={() => setSelected(undefined)}>Cancel</Button>
+        <Button disabled={busy} onClick={() => void remove()}>Remove identity</Button>
+      </DialogActions>
+    </Dialog>
   </Box>
 }
 
@@ -157,6 +198,7 @@ function RelatedContent({ children }: { children: ReactNode }) {
 
 export function LabelDetail() {
   const record = useRecordContext<LabelRecord>()
+  const refresh = useRefresh()
   if (!record) return null
   return <LabelArtwork>{(artwork, gallery) => <Stack spacing={3} sx={{ p: { xs: 2, md: 4 }, minWidth: 0 }}>
     <Header record={record} artwork={artwork} />
@@ -168,7 +210,9 @@ export function LabelDetail() {
     <Divider />
     <RelatedContent key={record.id}>
     <Stack spacing={3} sx={{ minWidth: 0 }}>
-    <NamedEntityEnrichment id={record.id} resource="labels" />
+    <SonoVaultIdentity key={record.id} record={record} />
+    <NamedEntityEnrichment id={record.id} resource="labels" onApplied={refresh}
+      labelIdentityCount={record.externalReferences?.filter(reference => reference.source === 'sonovault').length ?? 0} />
     <Box component="section" aria-label="Artwork gallery">{gallery}</Box>
     <Box component="section" aria-label="Personal notes">
       <Typography variant="h6" component="h2" gutterBottom>Personal notes</Typography>

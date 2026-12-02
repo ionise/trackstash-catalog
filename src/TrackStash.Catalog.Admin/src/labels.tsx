@@ -11,6 +11,9 @@ const filters = [<TextInput key="q" source="q" label="Search names and aliases" 
   <SelectInput key="media" source="media" label="Media coverage" alwaysOn choices={[
     { id: 'none', name: 'No recordings linked' }, { id: 'partial', name: 'Some recordings linked' },
     { id: 'complete', name: 'All recordings linked' }, { id: 'no-tracks', name: 'No catalog recordings' },
+  ]} />,
+  <SelectInput key="sonovault" source="sonovault" label="SonoVault identity" alwaysOn choices={[
+    { id: 'unlinked', name: 'Not linked to SonoVault' }, { id: 'linked', name: 'Linked to SonoVault' },
   ]} />]
 const LabelPagination = () => <Pagination rowsPerPageOptions={[10, 25, 50, 100]} />
 const LabelToolbar = () => <Toolbar><SaveButton /></Toolbar>

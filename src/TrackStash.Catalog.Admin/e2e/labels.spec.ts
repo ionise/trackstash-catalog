@@ -3,6 +3,23 @@ import { test, expect } from '@playwright/test'
 const key = 'test-only-browser-key-not-a-production-secret'
 const authorization = { Authorization: `Bearer ${key}` }
 
+test('label list filters by saved SonoVault identity', async ({ page }) => {
+  await page.route('**/api/v1/labels?**', route => {
+    const filter = new URL(route.request().url()).searchParams.get('sonovault')
+    return route.fulfill({ json: { items: filter === 'unlinked'
+      ? [{ id: 'without', name: 'Unlinked Label', version: 'v1' }]
+      : [{ id: 'with', name: 'Linked Label', version: 'v1' }], total: 1 } })
+  })
+  await page.goto('/admin/')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(page.getByRole('cell', { name: 'Linked Label', exact: true })).toBeVisible()
+  await page.getByRole('combobox', { name: 'SonoVault identity' }).click()
+  await page.getByRole('option', { name: 'Not linked to SonoVault' }).click()
+  await expect(page.getByRole('cell', { name: 'Unlinked Label' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Linked Label', exact: true })).toHaveCount(0)
+})
+
 test('trusted proxy sign-in opens the catalog and signs out through the gateway', async ({ page }) => {
   await page.route('**/api/v1/session', route => route.request().method() === 'DELETE'
     ? route.fulfill({ status: 204 })

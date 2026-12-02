@@ -11,7 +11,7 @@ internal static class LabelEndpoints
         var group = app.MapGroup("/api/v1/labels").WithTags("Labels");
         group.MapGet("", ListAsync).WithName("ListLabels")
             .WithSummary("Search, filter, sort, and page label candidates")
-            .WithDescription("Search uses strict-normalized literal substrings of names and aliases. Same-name and shared-provider matches remain separate candidates.")
+            .WithDescription("Search uses strict-normalized literal substrings of names and aliases. Same-name and shared-provider matches remain separate candidates. sonovault=linked or unlinked filters by a saved SonoVault label identity, not by completeness of metadata.")
             .ProducesProblem(400);
         group.MapGet("/{id}", GetAsync).WithName("GetLabel")
             .WithSummary("Read a canonical label")

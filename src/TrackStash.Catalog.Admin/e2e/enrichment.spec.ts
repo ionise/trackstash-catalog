@@ -183,6 +183,132 @@ for (const [resource, id, name] of [
   })
 }
 
+test('A label can search for and add an additional SonoVault identity', async ({ page }) => {
+  let added = false
+  await page.route('**/api/v1/labels/release-fixture-label', async route => {
+    const response = await route.fetch()
+    const label = await response.json()
+    label.externalReferences = [...label.externalReferences, { source: 'sonovault', externalId: '8', isPrimary: false },
+      ...(added ? [{ source: 'sonovault', externalId: '9', isPrimary: false }] : [])]
+    await route.fulfill({ response, json: label })
+  })
+  await page.route('**/api/v1/labels/release-fixture-label/enrichment/sonovault?byName=true', route => route.fulfill({ json: {
+    providerId: 'sonovault', retrievedAt: '2026-11-07T00:00:00Z',
+    query: { catalogId: 'release-fixture-label', catalogVersion: 'entity-snapshot-1', name: 'Release Fixture Label',
+      artistNames: [], lookupByName: true, externalReferences: [{ source: 'sonovault', externalId: '8' }] },
+    candidates: [{ providerId: 'sonovault', candidateId: '9', editionId: null, revision: null,
+      match: { basis: 'MetadataSearch', explanation: 'Name search is not proof.', conflicts: [] },
+      metadata: { name: 'Release Fixture Label', credits: [], externalReferences: [{ source: 'sonovault', externalId: '9' }] }, evidence: [] }],
+    warnings: [],
+  } }))
+  await page.route('**/api/v1/labels/release-fixture-label/enrichment/sonovault/accept', route => {
+    expect(route.request().postDataJSON()).toEqual({ candidateId: '9', confirmed: true })
+    added = true
+    return route.fulfill({ json: { labelId: 'release-fixture-label', candidateId: '9', version: 'next', alreadyAccepted: false } })
+  })
+  await page.goto('/admin/#/labels/release-fixture-label/show?tab=Details')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await page.getByRole('button', { name: 'Find additional SonoVault identities' }).click()
+  await page.getByRole('button', { name: 'Save SonoVault identity 9' }).click()
+  await expect(page.getByRole('button', { name: 'Remove SonoVault identity 8' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove SonoVault identity 9' })).toBeVisible()
+})
+
+test('A SonoVault label identity can be removed before choosing a replacement', async ({ page }) => {
+  let linked = true
+  let deletes = 0
+  await page.route('**/api/v1/labels/release-fixture-label', async route => {
+    const response = await route.fetch()
+    const label = await response.json()
+    label.externalReferences = linked
+      ? [...label.externalReferences, { source: 'sonovault', externalId: '8', isPrimary: false }] : label.externalReferences
+    await route.fulfill({ response, json: label })
+  })
+  await page.route('**/api/v1/labels/release-fixture-label/enrichment/sonovault/identities/8', route => {
+    expect(route.request().method()).toBe('DELETE')
+    expect(route.request().headers()['if-match']).toBeTruthy()
+    deletes++
+    linked = false
+    return route.fulfill({ json: { labelId: 'release-fixture-label', candidateId: '8', version: 'next' } })
+  })
+  await page.goto('/admin/#/labels/release-fixture-label/show?tab=Details')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await page.getByRole('button', { name: 'Remove SonoVault identity 8' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Remove SonoVault identity?' })
+  await expect(dialog).toContainText('You can search for and save a different identity afterwards.')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(deletes).toBe(0)
+  await page.getByRole('button', { name: 'Remove SonoVault identity 8' }).click()
+  await dialog.getByRole('button', { name: 'Remove identity', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Remove SonoVault identity 8' })).toHaveCount(0)
+  expect(deletes).toBe(1)
+  await expect(page.getByRole('button', { name: 'Find enrichment on SonoVault' })).toBeVisible()
+})
+
+test('A selected SonoVault label identity is saved explicitly with the lookup snapshot', async ({ page }) => {
+  let saves = 0
+  await page.route('**/api/v1/labels/release-fixture-label/enrichment/sonovault', route => route.fulfill({ json: {
+    providerId: 'sonovault', retrievedAt: '2026-11-07T00:00:00Z',
+    query: { catalogId: 'release-fixture-label', catalogVersion: 'entity-snapshot-1', name: 'Release Fixture Label',
+      artistNames: [], externalReferences: [] },
+    candidates: [{ providerId: 'sonovault', candidateId: '8', editionId: null, revision: null,
+      match: { basis: 'MetadataSearch', explanation: 'Name search is not proof.', conflicts: [] },
+      metadata: { name: 'Provider label', credits: [], externalReferences: [{ source: 'sonovault', externalId: '8' }] }, evidence: [] }],
+    warnings: [],
+  } }))
+  await page.route('**/api/v1/labels/release-fixture-label/enrichment/sonovault/accept', route => {
+    saves++
+    expect(route.request().headers()['if-match']).toBe(`"${btoa('entity-snapshot-1')}"`)
+    expect(route.request().postDataJSON()).toEqual({ candidateId: '8', confirmed: true })
+    return route.fulfill({ json: { labelId: 'release-fixture-label', candidateId: '8', version: 'next', alreadyAccepted: false } })
+  })
+  await page.goto('/admin/#/labels/release-fixture-label/show?tab=Details')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  const section = page.getByRole('region', { name: 'SonoVault enrichment' })
+  await section.getByRole('button', { name: 'Find enrichment on SonoVault' }).click()
+  expect(saves).toBe(0)
+  await section.getByRole('button', { name: 'Save SonoVault identity 8' }).click()
+  await expect(section.getByText('SonoVault identity saved; existing label details were preserved.')).toBeVisible()
+  expect(saves).toBe(1)
+})
+
+test('Label search explicitly loads additional pages and rejects a changed catalog snapshot', async ({ page }) => {
+  let calls = 0
+  await page.route('**/api/v1/labels/release-fixture-label/enrichment/sonovault**', route => {
+    calls++
+    const url = new URL(route.request().url())
+    if (calls === 2) expect(url.searchParams.get('cursor')).toBe('page/+2')
+    if (calls === 3) expect(url.searchParams.get('cursor')).toBe('page-3')
+    return route.fulfill({ json: {
+      providerId: 'sonovault', retrievedAt: '2026-11-07T00:00:00Z',
+      query: { catalogId: 'release-fixture-label', catalogVersion: calls === 3 ? 'changed' : 'same',
+        name: 'Release Fixture Label', artistNames: [], externalReferences: [] },
+      candidates: [{ providerId: 'sonovault', candidateId: String(calls + 7), editionId: null, revision: null,
+        match: { basis: 'MetadataSearch', explanation: 'Name search only.', conflicts: [] },
+        metadata: { name: `Label candidate ${calls}`, credits: [], externalReferences: [] }, evidence: [] }],
+      warnings: [], nextCursor: calls === 1 ? 'page/+2' : calls === 2 ? 'page-3' : null,
+    } })
+  })
+  await page.goto('/admin/#/labels/release-fixture-label/show?tab=Details')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  const section = page.getByRole('region', { name: 'SonoVault enrichment' })
+  await section.getByRole('button', { name: 'Find enrichment on SonoVault' }).click()
+  await expect(section.getByText('Label candidate 1')).toBeVisible()
+  expect(calls).toBe(1)
+  await section.getByRole('button', { name: 'Load more SonoVault labels' }).click()
+  await expect(section.getByText('Label candidate 1')).toBeVisible()
+  await expect(section.getByText('Label candidate 2')).toBeVisible()
+  expect(calls).toBe(2)
+  await section.getByRole('button', { name: 'Load more SonoVault labels' }).click()
+  await expect(section.getByText('The label changed during the search. Look it up again.')).toBeVisible()
+  await expect(section.getByText('Label candidate 1')).toHaveCount(0)
+  expect(calls).toBe(3)
+})
+
 test('Recording enrichment is explicit, compares candidates without writes, and exposes errors and no matches', async ({ page }) => {
   let calls = 0
   const writes: string[] = []

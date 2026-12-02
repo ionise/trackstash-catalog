@@ -17,7 +17,7 @@ for (const stale of [false, true]) {
     })
     await page.route('**/api/v1/releases/release-fixture/enrichment/beatport/track-reviews', async route => {
       prepares++
-      expect(route.request().postDataJSON()).toEqual({ candidateId: '10', catalogVersion: 'original-release' })
+      expect(route.request().postDataJSON()).toEqual({ candidateId: '10', editionId: null, catalogVersion: 'original-release' })
       await route.fulfill({ status: 201, headers: { ETag: '"frozen-batch"' }, json: {
         id: 'batch-1', version: 'frozen-version', releaseId: 'release-fixture', createdAt: '2026-11-07T00:00:00Z',
         candidate, warnings: ['All selected Recordings apply together or none do.'], outcome: null,

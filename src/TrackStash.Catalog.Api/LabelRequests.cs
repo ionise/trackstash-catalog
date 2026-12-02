@@ -8,7 +8,7 @@ namespace TrackStash.Catalog.Api;
 
 internal static class LabelRequests
 {
-    private static readonly HashSet<string> QueryFields = ["q", "page", "pageSize", "sort", "order", "normalizedName", "source", "externalId", "media"];
+    private static readonly HashSet<string> QueryFields = ["q", "page", "pageSize", "sort", "order", "normalizedName", "source", "externalId", "media", "sonovault"];
 
     public static LabelQuery Query(HttpRequest request)
     {
@@ -29,7 +29,7 @@ internal static class LabelRequests
         {
             Search = Value("q"), Page = Number("page", 1), PageSize = Number("pageSize", 25),
             NormalizedName = Value("normalizedName"), Source = Value("source"), ExternalId = Value("externalId"),
-            SortBy = sort, Descending = descending, Media = Value("media"),
+            SortBy = sort, Descending = descending, Media = Value("media"), SonoVault = Value("sonovault"),
         };
         query.Validate();
         return query;

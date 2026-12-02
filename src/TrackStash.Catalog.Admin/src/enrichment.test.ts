@@ -123,7 +123,7 @@ it('track batch transport sends identity/version and selected intent only with t
     '/api/v1/releases/release%20%2F1/enrichment/beatport/track-reviews',
     '/api/v1/enrichment-track-reviews/batch%20%2F1/apply',
   ])
-  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ candidateId: '10', catalogVersion: 'original-release' })
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ candidateId: '10', catalogVersion: 'original-release', editionId: null })
   expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({ selections, reason: 'Reviewed matches', confirmed: true })
   expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('If-Match')).toBe('"original-batch"')
   expect(fetcher.mock.calls.every(call => call[1]?.signal === controller.signal)).toBe(true)

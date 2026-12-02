@@ -5,6 +5,9 @@
 @labelId = replace-with-canonical-label-id
 @releaseId = replace-with-canonical-release-id
 @sonoVaultReleaseId = 8
+@sonoVaultLabelId = 8
+@labelCursor = replace-with-url-encoded-nextCursor
+@labelETag = "replace-with-current-label-ETag-from-lookup-snapshot"
 @sonoVaultEditionId = 12
 @reviewId = replace-with-review-id
 @catalogVersion = replace-with-lookup-query-catalogVersion
@@ -18,6 +21,35 @@
 @artworkCandidate = replace-with-candidateId
 @artworkRevision = replace-with-candidate-revision
 @remoteVersion = replace-with-remote-inventory-version
+
+### Compare SonoVault label candidates
+POST {{baseUrl}}/api/v1/labels/{{labelId}}/enrichment/sonovault
+Authorization: Bearer {{catalogApiKey}}
+
+### Search by name even when the label already has SonoVault identities
+POST {{baseUrl}}/api/v1/labels/{{labelId}}/enrichment/sonovault?byName=true
+Authorization: Bearer {{catalogApiKey}}
+
+### Fetch one further page when the first response contains nextCursor
+POST {{baseUrl}}/api/v1/labels/{{labelId}}/enrichment/sonovault?cursor={{labelCursor}}
+Authorization: Bearer {{catalogApiKey}}
+
+### Inspect one page of Releases reported for a Label candidate (cursor optional)
+POST {{baseUrl}}/api/v1/labels/{{labelId}}/enrichment/sonovault/candidates/{{sonoVaultLabelId}}/releases
+Authorization: Bearer {{catalogApiKey}}
+
+### Save only the reviewed identity; use an ETag matching the lookup catalogVersion
+POST {{baseUrl}}/api/v1/labels/{{labelId}}/enrichment/sonovault/accept
+Authorization: Bearer {{catalogApiKey}}
+Content-Type: application/json
+If-Match: {{labelETag}}
+
+{"candidateId":"{{sonoVaultLabelId}}","confirmed":true}
+
+### Remove a wrong SonoVault identity; refresh the ETag first
+DELETE {{baseUrl}}/api/v1/labels/{{labelId}}/enrichment/sonovault/identities/{{sonoVaultLabelId}}
+Authorization: Bearer {{catalogApiKey}}
+If-Match: {{labelETag}}
 
 ### Find unmatched local media by scanner ISRC or, if absent, tags
 POST {{baseUrl}}/api/v1/media/1/provider-lookup/beatport

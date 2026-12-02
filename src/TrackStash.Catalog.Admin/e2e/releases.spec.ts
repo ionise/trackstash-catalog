@@ -2,6 +2,40 @@ import { expect, test } from '@playwright/test'
 
 const key = 'test-only-browser-key-not-a-production-secret'
 
+test('release pagination is available above and below the list and retains filters', async ({ page }) => {
+  let fixture: Record<string, unknown> | undefined
+  await page.route('**/api/v1/releases?*', async route => {
+    const url = new URL(route.request().url())
+    const response = await route.fetch()
+    const data = await response.json()
+    fixture ??= data.items[0]
+    if (!fixture) return route.fulfill({ response })
+    const number = Number(url.searchParams.get('page') ?? 1)
+    data.items = Array.from({ length: number === 1 ? 25 : 1 }, (_, index) => ({
+      ...fixture, id: `page-${number}-${index}`,
+    }))
+    data.total = 26
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto('/admin/#/releases?q=Fixture&sort=title_desc')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  const table = page.getByRole('table', { name: 'Catalog releases', exact: true })
+  const next = page.getByRole('button', { name: 'Next page', exact: true })
+  await expect(next).toHaveCount(2)
+  await expect(next.first()).toBeEnabled()
+  const bounds = (await table.boundingBox())!
+  expect((await next.first().boundingBox())!.y).toBeLessThan(bounds.y)
+  expect((await next.last().boundingBox())!.y).toBeGreaterThan(bounds.y + bounds.height)
+  await next.first().click()
+  await expect(page).toHaveURL(/page=2/)
+  await expect(page).toHaveURL(/q=Fixture/)
+  await expect(page).toHaveURL(/sort=title_desc/)
+  await page.getByRole('button', { name: 'Previous page', exact: true }).last().click()
+  await expect(page).toHaveURL(/page=1/)
+  await expect(page.getByRole('textbox', { name: 'Search releases', exact: true })).toHaveValue('Fixture')
+})
+
 test('browse catalog releases from menu and label-filtered tab with shared detail and track paging, read-only', async ({ page }) => {
   const writes: string[] = []
   const errors: string[] = []
@@ -24,21 +58,23 @@ test('browse catalog releases from menu and label-filtered tab with shared detai
   await expect(tracks.getByRole('row').nth(1)).toContainText('Fixture Remix')
   const firstTrack = tracks.getByRole('row').nth(1)
   await expect(firstTrack).toContainText('Fixture Composer · Fixture Remix Act [unresolved compound]')
-  await expect(firstTrack.getByRole('cell').nth(0)).toHaveText('1')
+  await expect(firstTrack.getByRole('cell').nth(1)).toHaveText('1')
   await expect(firstTrack.getByRole('link', { name: 'Fixture Composer', exact: true })).toHaveCount(1)
   await expect(tracks.getByRole('columnheader', { name: 'Label', exact: true })).toHaveCount(0)
-  await expect(tracks.getByRole('columnheader')).toHaveText(['#', 'Title / Artist · Remixer', 'BPM', 'Key', 'Length'])
-  await expect(firstTrack.getByRole('cell')).toHaveCount(5)
+  await expect(tracks.getByRole('columnheader')).toHaveText(['Details', '#', 'Title / Artist · Remixer', 'BPM', 'Key', 'Length', 'Copies'])
+  await expect(firstTrack.getByRole('cell')).toHaveCount(7)
   await expect(tracks.getByRole('link', { name: 'Release Fixture Label', exact: true })).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Release Fixture Label (primary label)', exact: true })).toBeVisible()
   await expect(firstTrack.getByText('Official disc/track: ?/?', { exact: false })).not.toBeVisible()
-  await firstTrack.getByRole('button', { name: 'Track details', exact: true }).click()
-  await expect(firstTrack).toContainText('Source position: 26')
-  await expect(firstTrack).toContainText('Official disc/track: ?/?')
-  await page.getByRole('button', { name: 'Next page', exact: true }).click()
+  await firstTrack.getByRole('button', { name: 'Show media and track details for Catalog Track 1', exact: true }).click()
+  const firstDetails = tracks.getByRole('region', { name: 'Expanded track Catalog Track 1' })
+  await firstDetails.getByRole('button', { name: 'Catalog credits and track details', exact: true }).click()
+  await expect(firstDetails).toContainText('Source position: 26')
+  await expect(firstDetails).toContainText('Official disc/track: ?/?')
+  await page.getByRole('button', { name: 'Next page', exact: true }).first().click()
   await expect(tracks.getByRole('row')).toHaveCount(2)
   await expect(tracks).toContainText('Catalog Track 26')
-  await expect(tracks.getByRole('row').nth(1).getByRole('cell').nth(0)).toHaveText('26')
+  await expect(tracks.getByRole('row').nth(1).getByRole('cell').nth(1)).toHaveText('26')
   await page.getByRole('tab', { name: 'Details', exact: true }).click()
   await expect(page).toHaveURL(/tab=Details/)
   await expect(tracks).toBeHidden()

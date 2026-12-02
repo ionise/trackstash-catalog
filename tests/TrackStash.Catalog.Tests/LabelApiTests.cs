@@ -333,6 +333,27 @@ public sealed partial class LabelApiTests : IAsyncLifetime
         Assert.Single(stored.ExternalReferences);
     }
 
+    [Fact]
+    public async Task LabelList_FiltersSonoVaultIdentityBeforePagingAndAlongsideOtherFilters()
+    {
+        await using (var unit = await Provider.BeginUnitOfWorkAsync())
+        {
+            await unit.Labels.UpsertAsync(new Label { Id = "filter-a", Name = "Filter A",
+                ExternalReferences = [new EntityReference { Source = "beatport", ExternalId = "1" }] });
+            await unit.Labels.UpsertAsync(new Label { Id = "filter-b", Name = "Filter B",
+                ExternalReferences = [new EntityReference { Source = "sonovault", ExternalId = "2" }] });
+            await unit.Labels.UpsertAsync(new Label { Id = "filter-c", Name = "Filter C" });
+            await unit.CommitAsync();
+        }
+        var unlinked = (await _client.GetFromJsonAsync<LabelListResponse>("/api/v1/labels?q=Filter&sonovault=unlinked&pageSize=1&page=2"))!;
+        Assert.Equal(2, unlinked.Total);
+        Assert.Equal("filter-c", Assert.Single(unlinked.Items).Id);
+        var linked = (await _client.GetFromJsonAsync<LabelListResponse>("/api/v1/labels?q=Filter&sonovault=linked"))!;
+        Assert.Equal("filter-b", Assert.Single(linked.Items).Id);
+        var combined = (await _client.GetFromJsonAsync<LabelListResponse>("/api/v1/labels?source=beatport&sonovault=unlinked"))!;
+        Assert.Equal("filter-a", Assert.Single(combined.Items).Id);
+    }
+
     [Theory]
     [InlineData("/api/v1/labels/missing")]
     [InlineData("/api/v1/labels/missing/aliases")]
@@ -355,6 +376,7 @@ public sealed partial class LabelApiTests : IAsyncLifetime
     [InlineData("sort=invalid")]
     [InlineData("order=invalid")]
     [InlineData("externalId=42")]
+    [InlineData("sonovault=unknown")]
     [InlineData("q=%25")]
     [InlineData("page=1&page=2")]
     [InlineData("databasePath=anything")]

@@ -10,6 +10,16 @@ import { MediaMatches } from './MediaMatches'
 import { MediaReleaseAdmission } from './MediaReleaseAdmission'
 import { MediaMetadata } from './MediaMetadata'
 
+function MediaPager({ page, pageSize, total, disabled, onPage }: {
+  page: number; pageSize: number; total: number; disabled: boolean; onPage: (page: number) => void
+}) {
+  return <Stack component="nav" aria-label="Media pagination" direction="row" spacing={1}>
+    <Button disabled={disabled || page === 1} onClick={() => onPage(page - 1)}>Previous</Button>
+    <Typography sx={{ alignSelf: 'center' }}>Page {page}; {total} results</Typography>
+    <Button disabled={disabled || page * pageSize >= total} onClick={() => onPage(page + 1)}>Next</Button>
+  </Stack>
+}
+
 export function MediaInventory({ matching = false }: { matching?: boolean }) {
   const { isPending } = useAuthenticated()
   const logout = useLogoutIfAccessDenied()
@@ -150,6 +160,9 @@ export function MediaInventory({ matching = false }: { matching?: boolean }) {
       {!matching && group?.canAssociateRelease && <FormControlLabel label="Show individual file reviews (advanced)"
         control={<Checkbox checked={individualFiles} onChange={event => setIndividualFiles(event.target.checked)} />} />}
       {!matching && !group && <Alert severity="info">To assign media with fewer clicks, group by Release and choose Organise Release. Other groupings remain useful for exploring labels, Artists and shared audio.</Alert>}
+      {(matching || !group?.canAssociateRelease || individualFiles) && <MediaPager page={page} pageSize={data.pageSize}
+        total={!group && groupBy !== 'none' ? data.groupTotal ?? 0 : data.total} disabled={locked}
+        onPage={next => { resetView(); setPage(next) }} />}
       <Box sx={{ width: '100%', overflowX: 'auto', contain: 'inline-size' }}>
         {!!data.groups?.length && <Table size="small" aria-label="Media groups"><TableHead><TableRow>
           <TableCell>Metadata group</TableCell><TableCell>Libraries</TableCell><TableCell>Files</TableCell><TableCell>Details</TableCell>
@@ -176,8 +189,9 @@ export function MediaInventory({ matching = false }: { matching?: boolean }) {
       {matching && (group || groupBy === 'none') && <MediaMatches items={data.items} libraryNames={names} onBusy={setMatchingLocked}
         onSaved={() => setRevision(value => value + 1)} onFindRelease={setAdmissionItems} />}
       {!data.items.length && !data.groups?.length && <Typography>No media matches these filters.</Typography>}
-      {(matching || !group?.canAssociateRelease || individualFiles) && <Stack direction="row" spacing={1}><Button disabled={locked || page === 1} onClick={() => { resetView(); setPage(page - 1) }}>Previous</Button>
-        <Button disabled={locked || page * data.pageSize >= (!group && groupBy !== 'none' ? data.groupTotal ?? 0 : data.total)} onClick={() => { resetView(); setPage(page + 1) }}>Next</Button></Stack>}
+      {(matching || !group?.canAssociateRelease || individualFiles) && <MediaPager page={page} pageSize={data.pageSize}
+        total={!group && groupBy !== 'none' ? data.groupTotal ?? 0 : data.total} disabled={locked}
+        onPage={next => { resetView(); setPage(next) }} />}
     </>}
     {admissionItems && <MediaReleaseAdmission items={admissionItems} libraryNames={names}
       onClose={() => { setAdmissionItems(undefined); setRevision(value => value + 1) }} onSaved={() => setRevision(value => value + 1)} />}

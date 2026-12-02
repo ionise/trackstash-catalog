@@ -20,12 +20,12 @@ describe('catalog data provider', () => {
     const result = await dataProvider.getList('labels', {
       pagination: { page: 2, perPage: 25 },
       sort: { field: 'sortName', order: 'DESC' },
-      filter: { q: 'Café', source: 'beatport', externalId: '42', ignored: 'not sent' },
+      filter: { q: 'Café', source: 'beatport', externalId: '42', sonovault: 'unlinked', ignored: 'not sent' },
     })
     expect(result).toEqual({ data: [{ id: 'one' }], total: 77 })
     const url = new URL(String(fetcher.mock.calls[0][0]), 'http://localhost')
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      page: '2', pageSize: '25', sort: 'sortName', order: 'desc', q: 'Café', source: 'beatport', externalId: '42',
+      page: '2', pageSize: '25', sort: 'sortName', order: 'desc', q: 'Café', source: 'beatport', externalId: '42', sonovault: 'unlinked',
     })
     const headers = new Headers(fetcher.mock.calls[0][1]?.headers)
     expect(headers.get('Authorization')).toBe('Bearer test-key')

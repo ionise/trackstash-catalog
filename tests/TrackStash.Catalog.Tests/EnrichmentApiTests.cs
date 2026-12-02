@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using TrackStash.Catalog.Api;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,6 +11,251 @@ namespace TrackStash.Catalog.Tests;
 
 public sealed partial class LabelApiTests
 {
+    [Fact]
+    public async Task LabelSonoVaultSearch_ExposesCursorAndFetchesOnlyTheRequestedPage()
+    {
+        await ImportSql(TrackFixture);
+        var factory = new EnrichmentHttpFactory
+        {
+            ResponseJson = """{"results":[{"id":8,"name":"Label"}],"next_cursor":"next-page"}"""
+        };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var response = await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault?cursor=first%2Fpage", null);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("next-page", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("nextCursor").GetString());
+        Assert.Contains("cursor=first%2Fpage", factory.LastUri!.Query);
+        Assert.Equal(1, factory.Count);
+        await ProblemAsync(await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault?cursor=", null), 400, "enrichment_query_incomplete");
+        await ProblemAsync(await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault?cursor=a&cursor=b", null), 400, "validation_failed");
+        Assert.Equal(1, factory.Count);
+    }
+
+    [Fact]
+    public async Task LabelCandidateReleases_AreReadOnlyAndExposeProviderPaging()
+    {
+        await ImportSql(TrackFixture);
+        var factory = new EnrichmentHttpFactory
+        {
+            ResponseJson = """{"results":[{"id":99,"title":"Example","label":{"id":8,"name":"Label"}}],"next_cursor":"more"}"""
+        };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var response = await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault/candidates/8/releases?cursor=page", null);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("more", body.GetProperty("nextCursor").GetString());
+        Assert.Equal("8", body.GetProperty("items")[0].GetProperty("labelId").GetString());
+        Assert.Equal("/v1/labels/8/releases?limit=25&cursor=page", factory.LastUri!.PathAndQuery);
+        Assert.Equal(1, factory.Count);
+        await ProblemAsync(await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault/candidates/08/releases", null), 400, "validation_failed");
+        await ProblemAsync(await client.PostAsync("/api/v1/labels/missing/enrichment/sonovault/candidates/8/releases", null), 404, "label_not_found");
+        Assert.Equal(1, factory.Count);
+        Assert.Equal(0, await ImportCount("label_observation WHERE source='sonovault'"));
+    }
+
+    [Fact]
+    public async Task LabelSonoVaultMultipleIdentities_AreAdditiveAndNameSearchCanPage()
+    {
+        await ImportSql(TrackFixture);
+        var factory = new EnrichmentHttpFactory { ResponseJson = """{"id":8,"name":"Track label"}""" };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var original = await client.GetAsync("/api/v1/labels/t-label");
+        async Task<HttpResponseMessage> Accept(string id, System.Net.Http.Headers.EntityTagHeaderValue tag)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/labels/t-label/enrichment/sonovault/accept")
+                { Content = JsonContent.Create(new { candidateId = id, confirmed = true }) };
+            request.Headers.IfMatch.Add(tag);
+            return await client.SendAsync(request);
+        }
+        var first = await Accept("8", original.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        factory.ResponseJson = """{"id":9,"name":"Track label"}""";
+        var second = await Accept("9", first.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        var label = (await client.GetFromJsonAsync<LabelResponse>("/api/v1/labels/t-label"))!;
+        Assert.Equal(["8", "9"], label.ExternalReferences.Where(r => r.Source == "sonovault").Select(r => r.ExternalId));
+        factory.ResponseJson = """{"results":[{"id":10,"name":"Track label"}],"next_cursor":"more"}""";
+        var search = await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault?byName=true", null);
+        Assert.Equal(HttpStatusCode.OK, search.StatusCode);
+        Assert.Equal("/v1/labels/search?name=Track%20label&limit=10", factory.LastUri!.PathAndQuery);
+        var query = (await search.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("query");
+        Assert.True(query.GetProperty("lookupByName").GetBoolean());
+        Assert.Equal(2, query.GetProperty("externalReferences").GetArrayLength());
+        factory.ResponseJson = """{"results":[{"id":11,"name":"Track label"}],"next_cursor":null}""";
+        var next = await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault?byName=true&cursor=more", null);
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        Assert.Contains("cursor=more", factory.LastUri!.Query);
+        await ProblemAsync(await client.PostAsync("/api/v1/labels/t-label/enrichment/sonovault?byName=true&byName=false", null), 400, "validation_failed");
+        var remove = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/labels/t-label/enrichment/sonovault/identities/8");
+        remove.Headers.IfMatch.Add(second.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(remove)).StatusCode);
+        label = (await client.GetFromJsonAsync<LabelResponse>("/api/v1/labels/t-label"))!;
+        Assert.Equal("9", Assert.Single(label.ExternalReferences, r => r.Source == "sonovault").ExternalId);
+    }
+
+    [Fact]
+    public async Task LabelSonoVaultIdentity_CanBeRemovedAndReplacedWithoutChangingOtherDetails()
+    {
+        await ImportSql(TrackFixture);
+        await ImportSql("""
+            INSERT INTO label_external_ref(label_id,source,external_id,is_primary)
+            VALUES('t-label','sonovault','8',0),('t-label','beatport','100',1);
+            """);
+        var factory = new EnrichmentHttpFactory { ResponseJson = """{"id":9,"name":"New label"}""" };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var original = await client.GetAsync("/api/v1/labels/t-label");
+        var before = (await original.Content.ReadFromJsonAsync<LabelResponse>())!;
+        async Task<HttpResponseMessage> Remove(string id, string tag)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/labels/t-label/enrichment/sonovault/identities/{id}");
+            request.Headers.TryAddWithoutValidation("If-Match", tag);
+            return await client.SendAsync(request);
+        }
+        var tag = original.Headers.ETag!.ToString();
+        await ProblemAsync(await Remove("9", tag), 404, "enrichment_identity_not_found");
+        var removed = await Remove("8", tag);
+        Assert.Equal(HttpStatusCode.OK, removed.StatusCode);
+        Assert.NotEqual(tag, removed.Headers.ETag!.ToString());
+        Assert.Equal(0, factory.Count);
+        await ProblemAsync(await Remove("8", tag), 412, "enrichment_state_changed");
+        var after = (await client.GetFromJsonAsync<LabelResponse>("/api/v1/labels/t-label"))!;
+        Assert.Equal(before.Name, after.Name);
+        Assert.Equal(JsonSerializer.Serialize(before.Profile), JsonSerializer.Serialize(after.Profile));
+        Assert.DoesNotContain(after.ExternalReferences, r => r.Source == "sonovault");
+        Assert.Contains(after.ExternalReferences, r => r.Source == "beatport" && r.ExternalId == "100");
+        Assert.Equal(1, await ImportCount("label_observation WHERE source='sonovault' AND external_id='8' AND decision='rejected'"));
+        var accept = new HttpRequestMessage(HttpMethod.Post, "/api/v1/labels/t-label/enrichment/sonovault/accept")
+            { Content = JsonContent.Create(new { candidateId = "9", confirmed = true }) };
+        accept.Headers.IfMatch.Add(removed.Headers.ETag);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(accept)).StatusCode);
+        var replaced = (await client.GetFromJsonAsync<LabelResponse>("/api/v1/labels/t-label"))!;
+        Assert.Contains(replaced.ExternalReferences, r => r.Source == "sonovault" && r.ExternalId == "9");
+        Assert.Equal(1, factory.Count);
+    }
+
+    [Fact]
+    public async Task LabelSonoVaultAcceptance_PreservesManualDetailsAndRejectsStaleAndConflictingIdentities()
+    {
+        await ImportSql(TrackFixture);
+        var factory = new EnrichmentHttpFactory { ResponseJson = """{"id":8,"name":"Provider label"}""" };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var original = await client.GetAsync("/api/v1/labels/t-label");
+        var before = (await original.Content.ReadFromJsonAsync<LabelResponse>())!;
+        async Task<HttpResponseMessage> Accept(string label, string tag, string id = "8", bool confirmed = true)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/labels/{label}/enrichment/sonovault/accept")
+                { Content = JsonContent.Create(new { candidateId = id, confirmed }) };
+            request.Headers.TryAddWithoutValidation("If-Match", tag);
+            return await client.SendAsync(request);
+        }
+        var tag = original.Headers.ETag!.ToString();
+        await ProblemAsync(await Accept("t-label", tag, confirmed: false), 400, "enrichment_invalid_apply");
+        var applied = await Accept("t-label", tag);
+        Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+        Assert.Equal("/v1/labels/8", factory.LastUri!.AbsolutePath);
+        var after = (await client.GetFromJsonAsync<LabelResponse>("/api/v1/labels/t-label"))!;
+        Assert.Equal(before.Name, after.Name);
+        Assert.Equal(before.SortName, after.SortName);
+        Assert.Equal(JsonSerializer.Serialize(before.Profile), JsonSerializer.Serialize(after.Profile));
+        Assert.Contains(after.ExternalReferences, r => r.Source == "sonovault" && r.ExternalId == "8");
+        Assert.Equal(1, await ImportCount("label_observation WHERE source='sonovault' AND decision='accepted'"));
+        await ProblemAsync(await Accept("t-label", tag), 412, "enrichment_state_changed");
+        var replay = await Accept("t-label", applied.Headers.ETag!.ToString());
+        Assert.True((await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("alreadyAccepted").GetBoolean());
+        Assert.Equal(1, await ImportCount("label_observation WHERE source='sonovault' AND decision='accepted'"));
+
+        await ImportSql("INSERT INTO label(label_id,name) VALUES('other-label','Other'),('placeholder-label','Not on Label')");
+        var other = await client.GetAsync("/api/v1/labels/other-label");
+        await ProblemAsync(await Accept("other-label", other.Headers.ETag!.ToString()), 409, "enrichment_identity_conflict");
+        var placeholder = await client.GetAsync("/api/v1/labels/placeholder-label");
+        await ProblemAsync(await Accept("placeholder-label", placeholder.Headers.ETag!.ToString()), 409, "enrichment_placeholder");
+        Assert.Equal(1, await ImportCount("label_observation WHERE source='sonovault' AND decision='accepted'"));
+    }
+
+    [Theory]
+    [InlineData(200, """{"id":9,"name":"Wrong label"}""", 502, "sonovault_invalid_response")]
+    [InlineData(429, null, 429, "sonovault_rate_limited")]
+    [InlineData(404, null, 409, "enrichment_candidate_unavailable")]
+    public async Task LabelSonoVaultAcceptance_DoesNotSaveUnavailableOrInvalidCandidates(int status, string? json, int expected, string code)
+    {
+        await ImportSql(TrackFixture);
+        var factory = new EnrichmentHttpFactory { Status = (HttpStatusCode)status, ResponseJson = json };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var label = await client.GetAsync("/api/v1/labels/t-label");
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/labels/t-label/enrichment/sonovault/accept")
+            { Content = JsonContent.Create(new { candidateId = "8", confirmed = true }) };
+        request.Headers.IfMatch.Add(label.Headers.ETag!);
+        await ProblemAsync(await client.SendAsync(request), expected, code);
+        Assert.Equal(0, await ImportCount("label_observation WHERE source='sonovault'"));
+        Assert.Equal(0, await ImportCount("label_external_ref WHERE source='sonovault'"));
+    }
+
+    [Fact]
+    public async Task LabelSonoVaultAcceptance_RejectsNumericallyEquivalentIdentityOwnedByAnotherLabel()
+    {
+        await ImportSql(TrackFixture);
+        await ImportSql("""
+            INSERT INTO label(label_id,name) VALUES('other-label','Other');
+            INSERT INTO label_external_ref(label_id,source,external_id,is_primary) VALUES('other-label','sonovault','008',0);
+            """);
+        var factory = new EnrichmentHttpFactory { ResponseJson = """{"id":8,"name":"Provider label"}""" };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var label = await client.GetAsync("/api/v1/labels/t-label");
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/labels/t-label/enrichment/sonovault/accept")
+            { Content = JsonContent.Create(new { candidateId = "8", confirmed = true }) };
+        request.Headers.IfMatch.Add(label.Headers.ETag!);
+        await ProblemAsync(await client.SendAsync(request), 409, "enrichment_identity_conflict");
+        Assert.Equal(0, await ImportCount("label_observation WHERE source='sonovault'"));
+    }
+
     [Fact]
     public async Task RecordingEnrichment_MissingConfigurationIsExplicitAndNoMatchIsSuccessful()
     {

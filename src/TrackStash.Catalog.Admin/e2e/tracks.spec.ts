@@ -2,6 +2,39 @@ import { expect, test } from '@playwright/test'
 
 const key = 'test-only-browser-key-not-a-production-secret'
 
+test('track pagination is available above and below the list and retains filters', async ({ page }) => {
+  await page.clock.install()
+  await page.goto('/admin/#/tracks')
+  await page.getByLabel('API key').fill(key)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(page.getByRole('table', { name: 'Catalog tracks', exact: true })).toBeVisible()
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+  await page.getByRole('textbox', { name: 'Search tracks', exact: true }).fill('Catalog Track')
+  await page.getByRole('combobox', { name: 'Sort tracks', exact: true }).click()
+  await page.getByRole('option', { name: 'Title A–Z', exact: true }).click()
+  await expect(page).toHaveURL(/q=Catalog(\+|%20)Track/)
+  await expect(page).toHaveURL(/sort=title/)
+  await page.clock.fastForward(350)
+  await page.clock.resume()
+  await expect(page.getByRole('combobox', { name: 'Sort tracks', exact: true })).toHaveText('Title A–Z')
+  const table = page.getByRole('table', { name: 'Catalog tracks', exact: true })
+  const next = page.getByRole('button', { name: 'Next page', exact: true })
+  await expect(next).toHaveCount(2)
+  await expect(next.first()).toBeEnabled()
+  const bounds = (await table.boundingBox())!
+  expect((await next.first().boundingBox())!.y).toBeLessThan(bounds.y)
+  expect((await next.last().boundingBox())!.y).toBeGreaterThan(bounds.y + bounds.height)
+  await next.first().click()
+  await expect(page).toHaveURL(/page=2/)
+  await expect(page).toHaveURL(/q=Catalog(\+|%20)Track/)
+  await expect(page).toHaveURL(/sort=title/)
+  await expect(page.getByText(/^Page 2;/)).toHaveCount(2)
+  const previous = page.getByRole('button', { name: 'Previous page', exact: true })
+  await previous.last().click()
+  await expect(page).not.toHaveURL(/page=2/)
+  await expect(page.getByRole('textbox', { name: 'Search tracks', exact: true })).toHaveValue('Catalog Track')
+})
+
 for (const context of [
   { path: '/releases/release-fixture/show', label: 'Catalog release tracks' },
   { path: '/labels/release-fixture-label/show', label: 'Label tracks' },
@@ -65,7 +98,7 @@ test('Tracks menu, Recording page and Label tracks share one read-only track lis
   await expect(row.getByRole('cell').nth(9)).toHaveText('0')
   await expect(row.getByRole('cell').nth(10)).toHaveText('1')
   await page.getByRole('combobox', { name: 'Sort tracks', exact: true }).click()
-  await expect(page.getByRole('option')).toHaveText(['Newest release first', 'Oldest release first', 'Title A–Z', 'Artist A–Z', 'Release A–Z'])
+  await expect(page.getByRole('option')).toHaveText(['Newest release first', 'Oldest release first', 'Title A–Z', 'Artist A–Z', 'Release A–Z', 'Fewest linked copies first', 'Most linked copies first'])
   await page.getByRole('option', { name: 'Title A–Z', exact: true }).click()
   await expect(page).toHaveURL(/sort=title/)
   await row.getByRole('link', { name: 'Catalog Track 26', exact: true }).click()
@@ -165,10 +198,10 @@ test('Recording hero changes release identity with context and handles an unplac
   await page.getByLabel('API key').fill(key)
   await page.getByRole('button', { name: 'Connect', exact: true }).click()
   const hero = page.getByRole('region', { name: 'Recording release artwork' })
-  await expect(hero.getByRole('link', { name: 'Newest compilation' })).toHaveAttribute('href', '#/releases/newest-release/show')
+  await expect(hero.getByRole('link', { name: 'Newest compilation', exact: true })).toHaveAttribute('href', '#/releases/newest-release/show')
   await page.goto('/admin/#/recordings/release-recording-0/show?releaseId=release-fixture')
   await expect(hero).toContainText('Artwork from:')
-  await expect(hero.getByRole('link', { name: 'Fixture Catalog Release' })).toHaveAttribute('href', '#/releases/release-fixture/show')
+  await expect(hero.getByRole('link', { name: 'Fixture Catalog Release', exact: true })).toHaveAttribute('href', '#/releases/release-fixture/show')
   await expect(hero.getByRole('link', { name: 'Newest compilation' })).toHaveCount(0)
   await page.goto('/admin/#/recordings/release-recording-0/show?releaseId=unrelated')
   await expect(hero).toContainText('This Recording is not listed on the requested release.')

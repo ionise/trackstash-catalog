@@ -52,6 +52,8 @@ See the [data-grounded release import design](docs/purchase-release-import-desig
 - [x] Deliver [Artist profile and tabbed experience](docs/purchase-release-import-design.md#artist-experience-roadmap): Featured/Tracks/Releases/Associations/Details, manual biography/links/Favourite/notes/review and shared managed portrait/gallery together; schema 12/history/backup and live-approval gates. Latest-release cards/newest-first projections and calculated Associations remain separate increments.
 - [ ] Add latest-release cards and newest-first Artist release/placement projections with deduplicated roles, Upcoming badges, unknown-date handling and supported server-side controls
 - [ ] Implement evidence-backed Artist Associations: Label distinct-release/Recording/placement counts, Remixed for/by and same-track primary-credit Collaborated with; no compilation-only or signing claims
+- [ ] Support reviewed Artist deduplication and merges with a chosen canonical name, preserving credits, identities, provenance and redirects; do not assume SonoVault's label-artist lists prove affiliation or identity
+- [ ] Distinguish individual Artists, bands and collectives, with reviewed member links from individuals to bands/collectives and inverse navigation; preserve uncertain or unknown types and membership
 - [x] Implement conditional manual placement reordering in shared storage, retaining stable IDs, source positions and official numbers
 - [ ] Wire manual ordering into reviewed reimport reconciliation and GUI/API without resetting curator order
 - [x] Prepare versioned Artist/Release/Recording text documents, dependent invalidation and transaction-enlisted durable outbox (migration 10); no model is activated

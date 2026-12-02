@@ -5,6 +5,10 @@ import { Link } from 'react-router-dom'
 import { mediaClient, mediaLibraryName } from './catalog'
 import type { MediaGroup, MediaReconciliationFile, MediaReconciliationOutcome, MediaReconciliationPlan, MediaReconciliationReview } from './catalog'
 
+const reconciliationReason = 'Selected Release and Recording matches in the catalog.'
+const supported = (file: MediaReconciliationFile) => !!file.suggestedRecordingId && !file.linkedRecordingId &&
+  !file.alreadyRegistered && file.candidates.some(candidate => candidate.recordingId === file.suggestedRecordingId && !candidate.blockers.length)
+
 export function MediaReconciliation({ group, libraryNames, onSaved }: {
   group: MediaGroup; libraryNames: Record<string, string>; onSaved: (outcome: MediaReconciliationOutcome) => void
 }) {
@@ -14,13 +18,37 @@ export function MediaReconciliation({ group, libraryNames, onSaved }: {
   const [plan, setPlan] = useState<MediaReconciliationPlan>()
   const [choices, setChoices] = useState<Record<number, string>>({})
   const [review, setReview] = useState<MediaReconciliationReview>()
-  const [reason, setReason] = useState('')
-  const [confirmed, setConfirmed] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const recoveryKey = `trackstash.reconciliation.pending:${group.key}`
+  const [recoveryId, setRecoveryId] = useState(() => sessionStorage.getItem(recoveryKey) ?? '')
+  const [recoveryRevision, setRecoveryRevision] = useState(0)
   const pending = useRef<AbortController | undefined>(undefined)
+  const pendingReview = useRef<MediaReconciliationReview | undefined>(undefined)
+  const onSavedRef = useRef(onSaved)
+  useEffect(() => { onSavedRef.current = onSaved }, [onSaved])
   const saved = !!review?.outcome
   useEffect(() => () => pending.current?.abort(), [])
+  useEffect(() => {
+    if (!recoveryId) return
+    const controller = new AbortController()
+    void mediaClient.reconciliationReview(recoveryId, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      if (result.plan.groupKey !== group.key) throw new Error('The saved reconciliation belongs to another media group.')
+      setChoices(Object.fromEntries(result.selections.map(selection => [selection.mediaId, selection.recordingId])))
+      setReview(result); setRecoveryId(''); setError('')
+      if (result.outcome) {
+        sessionStorage.removeItem(recoveryKey)
+        onSavedRef.current(result.outcome)
+      } else pendingReview.current = result
+    }).catch(failure => {
+      if (!controller.signal.aborted) {
+        setError(`Could not recover reconciliation ${recoveryId}: ${failure instanceof Error ? failure.message : 'Outcome unavailable.'}`)
+        void logout(failure)
+      }
+    })
+    return () => controller.abort()
+  }, [recoveryId, recoveryRevision, group.key, recoveryKey, logout])
   async function action(label: string, task: (signal: AbortSignal) => Promise<void>) {
     if (pending.current) return
     const controller = new AbortController()
@@ -31,16 +59,26 @@ export function MediaReconciliation({ group, libraryNames, onSaved }: {
       }
     } finally { if (!controller.signal.aborted) { pending.current = undefined; setBusy('') } }
   }
-  function resetReview() { setReview(undefined); setReason(''); setConfirmed(false) }
+  function resetReview() { setReview(undefined) }
   function loadMatches(id: string) {
     void action('Loading Release track proposals (no audio reads)', async signal => {
       const result = await mediaClient.reconcile(group.key, id, signal)
-      if (!signal.aborted) { setPlan(result); setChoices({}); resetReview() }
+      if (!signal.aborted) {
+        setPlan(result)
+        setChoices(Object.fromEntries(result.files.filter(supported)
+          .map(file => [file.media.id, file.suggestedRecordingId!])))
+        resetReview()
+      }
     })
   }
+  function savedReview(result: MediaReconciliationReview, outcome: MediaReconciliationOutcome) {
+    pendingReview.current = undefined
+    sessionStorage.removeItem(recoveryKey)
+    setReview({ ...result, outcome }); onSaved(outcome)
+  }
   const selections = Object.entries(choices).map(([id, recordingId]) => ({ mediaId: Number(id), recordingId }))
-  const ready = plan?.files.filter(f => f.suggestedRecordingId && !f.linkedRecordingId && !f.alreadyRegistered) ?? []
-  const attention = plan?.files.filter(f => !f.suggestedRecordingId && !f.linkedRecordingId) ?? []
+  const ready = plan?.files.filter(supported) ?? []
+  const attention = plan?.files.filter(f => !supported(f) && !f.linkedRecordingId) ?? []
   const linked = plan?.files.filter(f => f.linkedRecordingId) ?? []
   const proposedTrack = (file: MediaReconciliationFile) => choices[file.media.id] ?? file.suggestedRecordingId ?? file.linkedRecordingId
   const missingTracks = plan?.tracks.filter(t => !plan.files.some(f => proposedTrack(f) === t.recordingId)) ?? []
@@ -87,20 +125,25 @@ export function MediaReconciliation({ group, libraryNames, onSaved }: {
       </Accordion>
     </Stack>
   }
+  if (recoveryId && !review) return <Stack component="section" aria-label="Guided Release reconciliation" spacing={2}>
+    <Alert severity={error ? 'error' : 'warning'}>{error || `Recovering reconciliation ${recoveryId} before starting another.`}</Alert>
+    {error ? <Button onClick={() => { setError(''); setRecoveryRevision(value => value + 1) }}>Retry loading saved reconciliation</Button>
+      : <LinearProgress aria-label="Recovering reconciliation" />}
+  </Stack>
   return <Stack component="section" aria-label="Guided Release reconciliation" spacing={2} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
     <Typography variant="h5" component="h2">Organise this Release</Typography>
     <Stepper activeStep={saved ? 3 : review ? 2 : plan ? 1 : 0} orientation="vertical">
-      {['Choose Catalog Release', 'Review tracks and copies', 'Verify and confirm together'].map(label =>
+      {['Choose Catalog Release', 'Review tracks and copies', 'Verify and save'].map(label =>
         <Step key={label}><StepLabel>{label}</StepLabel></Step>)}
     </Stepper>
-    <Alert severity="info">Work on the entire Release group, including files outside the current filters or page. Select supported matches together; leave uncertain versions for later. Nothing is assigned until the final confirmation.</Alert>
+    <Alert severity="info">Work on the entire Release group, including files outside the current filters or page. Supported matches are preselected; check or change them before saving. Saving associates the entire group with the chosen Release and links only the selected files. Uncertain versions are left for later.</Alert>
     {error && <Alert severity="error">{error}</Alert>}
     {busy && <>
       <Typography role="status">{busy}. File verification may download cloud-only media and take some time.</Typography>
       <LinearProgress aria-label={busy} />
       <Button onClick={() => {
         pending.current?.abort(); pending.current = undefined; setBusy('')
-        setError(review ? 'Request cancelled. A save may have completed; check the saved outcome or retry this same review.'
+        setError(pendingReview.current ? 'Request cancelled. A save may have completed; check the saved outcome or retry this same review.'
           : 'Verification/request cancelled. No Recording links were accepted; you can retry.')
       }}>Cancel reconciliation request</Button>
     </>}
@@ -166,10 +209,15 @@ export function MediaReconciliation({ group, libraryNames, onSaved }: {
         </Accordion>}
         <Typography>{selections.length} selected copies across {new Set(selections.map(s => s.recordingId)).size} Recordings. Unselected files will not be linked.</Typography>
         <Alert severity="warning">Verification reads the selected files and any copies supporting their fingerprint matches. Missing scanner SHA-256 hashes are calculated here and frozen in the review; no rescan is needed just for a missing hash. Each copy has its own byte hash, which may differ with tags. Existing scanner-hash mismatches still require refreshing that file. Verification may download Dropbox media. Exact audio matches do not prove a Release or byte-identical backups.</Alert>
-        <Button variant="contained" disabled={!!busy || !selections.length} onClick={() => void action(`Verifying ${selections.length} selected media files and supporting copies`, async signal => {
+        <Button variant="contained" disabled={!!busy || !selections.length} onClick={() => void action(`Verifying and saving ${selections.length} selected media files and supporting copies`, async signal => {
           const result = await mediaClient.prepareReconciliation(plan, selections, signal)
-          if (!signal.aborted) { setReview(result); setConfirmed(false); setReason('') }
-        })}>Verify selected files and review</Button>
+          if (signal.aborted) return
+          pendingReview.current = result
+          sessionStorage.setItem(recoveryKey, result.id)
+          setReview(result)
+          const outcome = await mediaClient.applyReconciliation(result, reconciliationReason, true, signal)
+          if (!signal.aborted) savedReview(result, outcome)
+        })}>Verify and save Release and matches ({selections.length})</Button>
       </>}
     </>}
     {review && <Stack component="section" aria-label="Verified Release reconciliation" spacing={1}>
@@ -179,7 +227,7 @@ export function MediaReconciliation({ group, libraryNames, onSaved }: {
         <Typography>Review {review.id}. Saved {review.outcome!.appliedAt}. Unselected files remain for later.</Typography>
         <Button onClick={() => { resetReview(); loadMatches(review.plan.releaseId) }}>Continue with remaining files</Button>
       </> : <>
-        <Typography variant="h6" component="h3">Final check: {review.plan.catalogTitle}</Typography>
+        <Typography variant="h6" component="h3">Recover reconciliation: {review.plan.catalogTitle}</Typography>
         <Typography>{review.selections.length} selected files · {review.verifiedMediaIds.length} files verified including supporting copies. Review expires 24 hours after {review.createdAt}.</Typography>
         <Typography variant="body2">Review {review.id}. Check saved outcome after a cancelled or uncertain save; retrying this same review cannot duplicate its links.</Typography>
         {review.selections.map(selection => {
@@ -191,20 +239,30 @@ export function MediaReconciliation({ group, libraryNames, onSaved }: {
             <Typography variant="body2">{candidate.status}. {candidate.evidence.join(' ')}</Typography>
           </Stack>
         })}
-        <Alert severity="info">One confirmation saves the whole-group Release association and all selected file links atomically. If any verification fails, none of this batch's links are saved.</Alert>
-        <TextField label="Reconciliation reason" multiline value={reason} disabled={!!busy}
-          slotProps={{ htmlInput: { maxLength: 2000 } }} onChange={event => setReason(event.target.value)} />
-        <FormControlLabel label="I confirm the entire group's Release and all selected Recording versions"
-          control={<Checkbox checked={confirmed} disabled={!!busy} onChange={event => setConfirmed(event.target.checked)} />} />
-        <Button variant="contained" disabled={!!busy || !confirmed || !reason.trim()} onClick={() => void action('Rechecking and saving selected Release and Recording links', async signal => {
-          const outcome = await mediaClient.applyReconciliation(review, reason, confirmed, signal)
-          if (!signal.aborted) { setReview({ ...review, outcome }); onSaved(outcome) }
-        })}>Confirm Release and selected tracks</Button>
+        <Alert severity="warning">The save may have completed. Check the outcome or retry this same batch before starting another.</Alert>
         <Button disabled={!!busy} onClick={() => void action('Checking saved reconciliation outcome', async signal => {
           const result = await mediaClient.reconciliationReview(review.id, signal)
-          if (!signal.aborted) { setReview(result); if (result.outcome) onSaved(result.outcome) }
+          if (!signal.aborted) {
+            if (result.outcome) savedReview(result, result.outcome)
+            else { setReview(result); setError('This reconciliation has not been saved. Retry it or check and return to track selection.') }
+          }
         })}>Check saved outcome</Button>
-        <Button disabled={!!busy} onClick={resetReview}>Back to track selection</Button>
+        <Button variant="contained" disabled={!!busy} onClick={() => void action('Retrying selected Release and Recording links', async signal => {
+          const outcome = await mediaClient.applyReconciliation(review, reconciliationReason, true, signal)
+          if (!signal.aborted) savedReview(review, outcome)
+        })}>Retry same reconciliation</Button>
+        <Button disabled={!!busy} onClick={() => void action('Checking reconciliation before returning to track selection', async signal => {
+          const current = await mediaClient.reconciliationReview(review.id, signal)
+          if (current.outcome) { savedReview(current, current.outcome); return }
+          const refreshed = await mediaClient.reconcile(group.key, current.plan.releaseId, signal)
+          if (signal.aborted) return
+          const eligible = current.selections.filter(selection => refreshed.files.some(file =>
+            file.media.id === selection.mediaId && !file.linkedRecordingId && !file.alreadyRegistered &&
+            file.candidates.some(candidate => candidate.recordingId === selection.recordingId && !candidate.blockers.length)))
+          pendingReview.current = undefined; sessionStorage.removeItem(recoveryKey)
+          setPlan(refreshed); setChoices(Object.fromEntries(eligible.map(selection => [selection.mediaId, selection.recordingId])))
+          resetReview()
+        })}>Check then return to track selection</Button>
       </>}
     </Stack>}
   </Stack>

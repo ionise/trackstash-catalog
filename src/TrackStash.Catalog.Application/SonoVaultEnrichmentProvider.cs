@@ -12,13 +12,61 @@ public sealed class SonoVaultLookupException(string code, string message, HttpSt
     public HttpStatusCode? Status { get; } = status;
 }
 
+/// <summary>One SonoVault Release reported by a Label, not a catalog ownership assertion.</summary>
+public sealed record SonoVaultLabelRelease(string Id, string Title, string? LabelId);
+/// <summary>One page of a SonoVault Label's Releases.</summary>
+public sealed record SonoVaultLabelReleasePage(IReadOnlyList<SonoVaultLabelRelease> Items, string? NextCursor, DateTimeOffset RetrievedAt);
+public interface ISonoVaultLabelReleaseLookup
+{
+    Task<SonoVaultLabelReleasePage> GetLabelReleasesAsync(string candidateId, string? cursor, CancellationToken ct = default);
+}
+
 /// <summary>Read-only metadata lookups against the official SonoVault API, with no retries or catalog writes.</summary>
-public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey) : IEnrichmentProvider
+public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey) : IEnrichmentProvider, ISonoVaultLabelReleaseLookup
 {
     public const string HttpClientName = "sonovault-enrichment";
     private const int MaximumResponseBytes = 1024 * 1024;
     public EnrichmentProviderDescriptor Descriptor { get; } = new("sonovault", "SonoVault",
         Array.AsReadOnly(new[] { EnrichmentEntityKind.Recording, EnrichmentEntityKind.Artist, EnrichmentEntityKind.Label, EnrichmentEntityKind.Release }));
+
+    public async Task<SonoVaultLabelReleasePage> GetLabelReleasesAsync(string candidateId, string? cursor, CancellationToken ct = default)
+    {
+        if (!long.TryParse(candidateId, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0 ||
+            candidateId != id.ToString(CultureInfo.InvariantCulture))
+            throw new ArgumentException("The SonoVault Label ID must be a positive integer.");
+        if (cursor is not null && (string.IsNullOrWhiteSpace(cursor) || cursor.Length > 2048))
+            throw new ArgumentException("The SonoVault cursor is invalid.");
+        if (string.IsNullOrWhiteSpace(apiKey))
+            throw new SonoVaultLookupException("not_configured", "Set CatalogApi__SonoVaultApiKey on the catalog server.");
+        var path = $"/v1/labels/{id}/releases?limit=25" +
+            (cursor is null ? "" : $"&cursor={Uri.EscapeDataString(cursor)}");
+        try
+        {
+            using var document = await ReadAsync(path, ct).ConfigureAwait(false)
+                ?? throw new SonoVaultLookupException("upstream_failed", "SonoVault did not find the requested Label.", HttpStatusCode.NotFound);
+            var root = document.RootElement;
+            var next = Text(root, "next_cursor");
+            if (next is not null && (string.IsNullOrWhiteSpace(next) || next.Length > 2048 || next == cursor))
+                throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid release cursor.");
+            var releases = root.GetProperty("results").EnumerateArray().Select(row =>
+            {
+                var releaseId = PositiveId(row.GetProperty("id"));
+                var title = Text(row, "title");
+                if (string.IsNullOrWhiteSpace(title))
+                    throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid Release.");
+                return new SonoVaultLabelRelease(releaseId, title, ProviderLabelId(row));
+            }).ToArray();
+            if (releases.Length > 25 || releases.Select(r => r.Id).Distinct().Count() != releases.Length)
+                throw new SonoVaultLookupException("invalid_response", "SonoVault returned invalid release paging.");
+            return new(releases, next, DateTimeOffset.UtcNow);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        { throw new SonoVaultLookupException("timeout", "SonoVault lookup timed out. No automatic retry.", inner: ex); }
+        catch (HttpRequestException ex)
+        { throw new SonoVaultLookupException("unavailable", "SonoVault could not be reached. No automatic retry.", inner: ex); }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
+        { throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid metadata response.", inner: ex); }
+    }
 
     public async ValueTask<EnrichmentLookup> FindAsync(EnrichmentQuery query, CancellationToken ct = default)
     {
@@ -34,15 +82,24 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new SonoVaultLookupException("not_configured", "Set CatalogApi__SonoVaultApiKey on the catalog server.");
         var ids = query.ExternalReferences.Where(r => r.Source == "sonovault").Select(r => r.ExternalId).Distinct().ToArray();
+        if (query.LookupByName)
+        {
+            if (query.EntityKind != EnrichmentEntityKind.Label || query.LookupCandidateId is not null)
+                throw new ArgumentException("Name search is only supported for SonoVault Labels.");
+            ids = [];
+        }
         if (query.LookupCandidateId is not null)
         {
-            if (query.EntityKind is not (EnrichmentEntityKind.Release or EnrichmentEntityKind.Recording))
-                throw new ArgumentException("Candidate selection is only supported for Releases and Recordings.");
+            if (query.EntityKind is not (EnrichmentEntityKind.Release or EnrichmentEntityKind.Recording or EnrichmentEntityKind.Label))
+                throw new ArgumentException("Candidate selection is only supported for Releases, Recordings and Labels.");
             ids = [query.LookupCandidateId];
         }
         if (ids.Length > 1) throw new ArgumentException("Choose one SonoVault entity identity before lookup.");
         if (query.LookupEditionId is not null && (query.EntityKind != EnrichmentEntityKind.Release || ids.Length != 1))
             throw new ArgumentException("An edition lookup requires one SonoVault Release ID.");
+        if (query.LookupCursor is not null && (query.EntityKind != EnrichmentEntityKind.Label || ids.Length != 0 ||
+            string.IsNullOrWhiteSpace(query.LookupCursor) || query.LookupCursor.Length > 2048))
+            throw new ArgumentException("A cursor is only valid for a SonoVault Label name search.");
         string path;
         EnrichmentMatchBasis basis;
         if (ids.Length == 1)
@@ -72,6 +129,8 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
             if (string.IsNullOrWhiteSpace(query.Name))
                 throw new ArgumentException("A SonoVault ID or entity name is required for lookup.");
             path = $"/v1/{resource}/search?name={Uri.EscapeDataString(query.Name.Trim())}&limit=10";
+            if (query.LookupCursor is not null)
+                path += $"&cursor={Uri.EscapeDataString(query.LookupCursor)}";
             basis = EnrichmentMatchBasis.MetadataSearch;
         }
         else if (!string.IsNullOrWhiteSpace(query.Isrc))
@@ -102,8 +161,14 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
                 ? root.GetProperty("results").EnumerateArray().ToArray() : [root];
             if (tracks.Length > 10)
                 throw new SonoVaultLookupException("invalid_response", "SonoVault returned more candidates than requested.");
-            if (basis == EnrichmentMatchBasis.MetadataSearch && Text(root, "next_cursor") is not null)
-                warnings.Add("More search results exist. Only the first page was fetched to conserve quota.");
+            var nextCursor = basis == EnrichmentMatchBasis.MetadataSearch ? Text(root, "next_cursor") : null;
+            if (query.EntityKind == EnrichmentEntityKind.Label && nextCursor is not null &&
+                (string.IsNullOrWhiteSpace(nextCursor) || nextCursor.Length > 2048 || nextCursor == query.LookupCursor))
+                throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid search cursor.");
+            if (nextCursor is not null)
+                warnings.Add(query.LookupCursor is null
+                    ? "More search results exist. Only the first page was fetched to conserve quota."
+                    : "More search results exist. Only one page was fetched to conserve quota.");
             var candidates = tracks.Select(track => query.EntityKind switch
             {
                 EnrichmentEntityKind.Recording => Map(track, query, basis, retrieved),
@@ -143,7 +208,8 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
                 warnings.Add(query.EntityKind == EnrichmentEntityKind.Label
                     ? "SonoVault's documented Label metadata supplies name and identity only. Releases and artists are not fetched."
                     : "Formation year may mean birth year for a solo act or start year for a group. Social values may be handles, not URLs. Releases are not fetched.");
-            return new("sonovault", query, retrieved, candidates, warnings);
+            return new("sonovault", query, retrieved, candidates, warnings,
+                NextCursor: query.EntityKind == EnrichmentEntityKind.Label ? nextCursor : null);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         { throw new SonoVaultLookupException("timeout", "SonoVault lookup timed out. No automatic retry.", inner: ex); }
@@ -232,7 +298,7 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
                     throw new SonoVaultLookupException("invalid_response", "SonoVault returned invalid edition identity evidence.");
                 editions.Add(new(editionId, source, externalId, Text(row, "title"), Text(row, "format"),
                     Text(row, "release_date"), Text(row, "date_precision"), Text(row, "catalog_no"), Text(row, "barcode"),
-                    ProviderLabel(row), OptionalPositiveNumber(row, "track_count", allowZero: true)));
+                    ProviderLabel(row), OptionalPositiveNumber(row, "track_count", allowZero: true), ProviderLabelId(row)));
             }
         var selected = selectedId is null ? null : editions.SingleOrDefault(e => e.Id == selectedId);
         if (selectedId is not null && selected is null)
@@ -322,10 +388,16 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
         return name;
     }
 
+    private static string? ProviderLabelId(JsonElement row) =>
+        row.TryGetProperty("label", out var label) && label.ValueKind != JsonValueKind.Null &&
+        label.TryGetProperty("id", out var id) && id.ValueKind != JsonValueKind.Null ? PositiveId(id) : null;
+
     private static EnrichmentCandidate MapNamedEntity(JsonElement entity, EnrichmentQuery query,
         EnrichmentMatchBasis basis, DateTimeOffset retrieved)
     {
         var id = entity.GetProperty("id").GetInt64();
+        if (query.LookupCandidateId is { } requested && id != long.Parse(requested, CultureInfo.InvariantCulture))
+            throw new SonoVaultLookupException("invalid_response", "SonoVault returned a different entity than requested.");
         var name = Text(entity, "name");
         if (id <= 0 || string.IsNullOrWhiteSpace(name))
             throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid entity identity.");

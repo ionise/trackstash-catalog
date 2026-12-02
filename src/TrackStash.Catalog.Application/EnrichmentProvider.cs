@@ -38,7 +38,9 @@ public sealed record EnrichmentQuery(
     string? LookupCandidateId = null,
     string? LookupEditionId = null,
     string? CatalogPublishDate = null,
-    TrackStash.Core.Storage.CatalogMusicalMetadata? CatalogMusicalMetadata = null);
+    TrackStash.Core.Storage.CatalogMusicalMetadata? CatalogMusicalMetadata = null,
+    string? LookupCursor = null,
+    bool LookupByName = false);
 
 /// <summary>How a provider found a candidate; none of these values certifies canonical identity.</summary>
 public enum EnrichmentMatchBasis { ExternalReference, Isrc, MetadataSearch }
@@ -57,7 +59,8 @@ public sealed record EnrichmentMusicalKey(string Value, string Notation);
 public sealed record EnrichmentReleaseEdition(
     string Id, string Source, string ExternalId, string? Title, string? Format,
     string? ReleaseDate, string? DatePrecision, string? CatalogNumber, string? Barcode,
-    string? LabelName, int? TrackCount);
+    string? LabelName, int? TrackCount,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LabelId = null);
 
 /// <summary>Provider tracklist identity and numbering, without ownership or canonical Recording assertions.</summary>
 public sealed record EnrichmentReleaseTrack(
@@ -146,7 +149,8 @@ public sealed record EnrichmentCandidate(
 public sealed record EnrichmentLookup(
     string ProviderId, EnrichmentQuery Query, DateTimeOffset RetrievedAt,
     IReadOnlyList<EnrichmentCandidate> Candidates, IReadOnlyList<string> Warnings,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceVersion = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NextCursor = null);
 
 /// <summary>Server-configured, read-only metadata adapter; catalog review/apply owns all canonical writes.</summary>
 /// <remarks>
