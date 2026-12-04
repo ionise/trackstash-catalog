@@ -22,6 +22,7 @@ import { TrackList } from './TrackList'
 import { useUrlTrackView } from './trackView'
 import { EntityBeatportBrowse } from './BeatportBrowse'
 import { NamedEntityEnrichment } from './RecordingEnrichment'
+import { TrackIdentityResolution } from './TrackIdentityResolution'
 
 export function ArtistCreditName({ credit, showStatus = true }: { credit: ReleaseCredit; showStatus?: boolean }) {
   return <><Link to={`/artists/${encodeURIComponent(credit.artistId)}/show`}>{credit.creditedName ?? credit.artistName ?? credit.artistId}</Link>
@@ -220,6 +221,7 @@ function ArtistTracks({ id }: { id: string }) {
 }
 function Detail({ id }: { id: string }) {
   const [artist, setArtist] = useState<ArtistDetail>()
+  const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const [params, setParams] = useSearchParams()
   const sections = ['Featured', 'Tracks', 'Releases', 'Associations', 'Details', 'Beatport']
@@ -241,7 +243,7 @@ function Detail({ id }: { id: string }) {
       if (!controller.signal.aborted) { setError(failure instanceof Error ? failure.message : 'Artist could not be loaded.'); void logout(failure) }
     })
     return () => controller.abort()
-  }, [id, logout])
+  }, [id, logout, revision])
   if (error) return <Alert severity="error">{error}</Alert>
   if (!artist) return <LinearProgress aria-label="Loading catalog Artist" />
   return <ArtistProfilePanel id={id} version={artist.version}>{(profile, profileDialog) =>
@@ -323,7 +325,11 @@ function Detail({ id }: { id: string }) {
           <Box key={title} sx={{ flex: 1 }}><Typography component="h2" variant="h6">{title}</Typography><Typography>Not implemented yet. Requires supporting same-track credit evidence.</Typography></Box>)}</Stack>
       </Stack>}
       {section === 'Details' && tab === section && <Stack spacing={3}>
-        <NamedEntityEnrichment id={artist.id} resource="artists" />
+        <TrackIdentityResolution key={artist.id} resource="artists" id={artist.id} version={artist.version} references={artist.externalReferences}
+          onChanged={() => { profile.reload(); setRevision(value => value + 1) }} />
+        <NamedEntityEnrichment id={artist.id} resource="artists"
+          identityCount={artist.externalReferences.filter(reference => reference.source === 'sonovault').length}
+          onApplied={() => { profile.reload(); setRevision(value => value + 1) }} />
         <Typography component="h2" variant="h6">Personal notes and review</Typography>
         <Typography sx={{ whiteSpace: 'pre-wrap' }}>{profile.snapshot ? profile.snapshot.profile.notes ?? 'No notes recorded.' : 'Notes unavailable.'}</Typography>
         <Typography>Review: {profile.snapshot?.profile.reviewStatus.replaceAll('_', ' ') ?? 'Unavailable'}</Typography>

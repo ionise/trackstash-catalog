@@ -16,6 +16,7 @@ import { siBeatport } from 'simple-icons'
 import { releaseLinks, linkPresentation } from './labelPresentation'
 import { LocalTrackList } from './TrackList'
 import { NamedEntityEnrichment } from './RecordingEnrichment'
+import { TrackIdentityResolution } from './TrackIdentityResolution'
 import { MusicalMetadata } from './MusicalMetadata'
 import { ReleaseMediaSearch } from './ReleaseMediaSearch'
 
@@ -227,7 +228,12 @@ function Detail({ id }: { id: string }) {
         Open {linkPresentation(link).label}
       </Button>)}
     </Stack>}
-    <NamedEntityEnrichment id={data.id} resource="releases" onApplied={() => setRevision(value => value + 1)} />
+    <TrackIdentityResolution key={data.id} resource="releases" id={data.id} version={data.version} references={data.externalReferences}
+      catalogNumber={data.catalogNumber} barcode={data.upc}
+      onChanged={() => setRevision(value => value + 1)} />
+    <NamedEntityEnrichment id={data.id} resource="releases"
+      identityCount={data.externalReferences.filter(reference => reference.source === 'sonovault').length}
+      onApplied={() => setRevision(value => value + 1)} />
     <Accordion><AccordionSummary expandIcon={<ExpandMoreIcon />}><Typography>Details and provider identities</Typography></AccordionSummary>
       <AccordionDetails>
         <Typography sx={{ overflowWrap: 'anywhere' }}>Catalog ID: {data.id}</Typography>

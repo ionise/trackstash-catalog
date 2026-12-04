@@ -1,5 +1,12 @@
 # trackstash-catalog TODO
 
+## Next: SonoVault identity resolution
+
+- [ ] Resolve Artists using existing Beatport-linked track credits as evidence; review the 22 unreviewed candidate pairs retained on Nexus in `/home/david/trackstash-catalog-app/sonovault-label-evidence-20261202-2233/sonovault-artist-track-candidates-20261202.json`. Recheck current identities and ownership, support corrections and duplicates, and do not treat matching names or provider label-artist lists as proof.
+- [ ] Apply the same track-based approach to Release identities, accounting for SonoVault's representative release potentially differing from the catalog edition or compilation.
+- [ ] Revisit the 34 unresolved ambiguous Labels from the 2026-12-02 pass: 30 had no eligible catalog tracks; Armada Music, Distinctive Records, Tinted Records and Tronic had inconclusive or conflicting track evidence. Review Anjunabeats, whose linked Label and release names matched but track ISRCs differed.
+- [ ] Make track-resolution evidence durable and reviewable in the catalog, with bounded provider requests, ownership and concurrency checks, and provider-independent API surfaces suitable for a future MCP interface.
+
 ## Label-first API and clients
 
 See [API design intent](docs/api-design.md) for contracts, boundaries, open decisions, and acceptance gates.

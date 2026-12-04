@@ -97,7 +97,7 @@ internal static class ArtistEndpoints
         var artist = await service.GetAsync(id, ct) ?? throw Missing();
         context.Response.Headers.CacheControl = "no-store"; context.Response.Headers.ETag = LabelRequests.ETag(artist.Version);
         return TypedResults.Ok(new ArtistResponse(artist.Id, artist.Name, artist.SortName, artist.Version, artist.Kind, artist.IdentityStatus,
-            artist.Aliases, artist.ExternalReferences.Select(r => new ReleaseReferenceResponse(r.Source, r.ExternalId, r.IsPrimary)).ToArray()));
+            artist.Aliases, artist.ExternalReferences.Select(r => new ReleaseReferenceResponse(r.Source, r.ExternalId, r.IsPrimary, r.ExternalLinks, r.TrackEvidence)).ToArray()));
     }
     private static Task<IResult> Releases(string id, HttpContext context, IArtistService service, CancellationToken ct) => Credits(id, false, context, service, ct);
     private static Task<IResult> Tracks(string id, HttpContext context, IArtistService service, CancellationToken ct) => Credits(id, true, context, service, ct);

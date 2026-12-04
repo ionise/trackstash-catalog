@@ -114,7 +114,7 @@ public sealed class ArtistService(IStorageProvider storage) : IArtistService
         var artist = await unit.Artists.GetByIdAsync(id, ct).ConfigureAwait(false);
         return artist is null ? null : new(artist.Id, artist.Name, artist.SortName, artist.Version, artist.Kind,
             artist.IdentityStatus, artist.Aliases.Select(a => a.Value).ToArray(),
-            artist.ExternalReferences.Select(r => new ReleaseReferenceDetail(r.Source, r.ExternalId, r.IsPrimary)).ToArray());
+            artist.ExternalReferences.Select(ReleaseReferenceDetail.From).ToArray());
     }
     public async ValueTask<ArtistCreditPage?> CreditsAsync(ArtistCreditQuery query, CancellationToken ct = default)
     {

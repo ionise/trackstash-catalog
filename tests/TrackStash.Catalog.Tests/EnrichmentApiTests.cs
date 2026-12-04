@@ -12,6 +12,109 @@ namespace TrackStash.Catalog.Tests;
 public sealed partial class LabelApiTests
 {
     [Fact]
+    public async Task NamedIdentity_TrackEvidenceIsSavedAndRemovableWithoutChangingCatalogFields()
+    {
+        await ImportSql(TrackFixture);
+        await ImportSql("""
+            INSERT INTO placement_external_ref(placement_id,source,external_id,is_primary)
+            VALUES('t-new-2','beatport','123',1);
+            INSERT INTO artist_external_ref(artist_id,source,external_id,is_primary,payload_json)
+            VALUES('t-other','sonovault','30',0,'{"Track":{"title":"Older provider payload"}}');
+            """);
+        var factory = new EnrichmentHttpFactory
+        {
+            LinksJson = """{"track_id":7,"links":[{"source":"beatport","external_id":"123","url":"https://www.beatport.com/track/-/123"}]}""",
+            ResponseJson = """
+                {"id":7,"title":"Shared tune","isrc":"GBTRK0000001","artists":[{"id":8,"name":"Zed Primary","is_primary":true}],
+                 "releases":[{"id":9,"title":"Representative","label":{"id":3,"name":"Label"}}]}
+                """
+        };
+        await using var app = Build(builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["CatalogApi:SonoVaultApiKey"] = "test-key" });
+            builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        });
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = _client.DefaultRequestHeaders.Authorization;
+        var trackLookup = await client.PostAsync("/api/v1/enrichment/sonovault/tracks/beatport/123", null);
+        Assert.Equal(HttpStatusCode.OK, trackLookup.StatusCode);
+        var lookup = await trackLookup.Content.ReadFromJsonAsync<JsonElement>();
+        var evidenceId = lookup.GetProperty("evidenceId").GetString();
+        Assert.False(string.IsNullOrEmpty(evidenceId));
+        Assert.Equal(2, factory.Count);
+
+        var artistBefore = await client.GetAsync("/api/v1/artists/t-primary");
+        factory.ResponseJson = """{"id":8,"name":"Zed Primary"}""";
+        async Task<HttpResponseMessage> AcceptArtist(string artistId, string candidateId, System.Net.Http.Headers.EntityTagHeaderValue etag,
+            string? evidence = null, string placement = "t-new-2")
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/artists/{artistId}/enrichment/sonovault/accept")
+            {
+                Content = JsonContent.Create(new { candidateId, confirmed = true, evidenceId = evidence ?? evidenceId, releaseId = "t-new", placementId = placement }),
+            };
+            request.Headers.IfMatch.Add(etag);
+            return await client.SendAsync(request);
+        }
+        await ProblemAsync(await AcceptArtist("t-primary", "10", artistBefore.Headers.ETag!), 409, "enrichment_evidence_conflict");
+        await ProblemAsync(await AcceptArtist("t-primary", "8", artistBefore.Headers.ETag!, evidence: "missing"), 409, "enrichment_evidence_expired");
+        await ProblemAsync(await AcceptArtist("t-primary", "8", artistBefore.Headers.ETag!, placement: "missing"), 412, "enrichment_state_changed");
+        var unrelated = await client.GetAsync("/api/v1/artists/t-other");
+        Assert.Equal(HttpStatusCode.OK, unrelated.StatusCode);
+        await ProblemAsync(await AcceptArtist("t-other", "8", unrelated.Headers.ETag!), 409, "enrichment_evidence_conflict");
+        Assert.Equal(2, factory.Count);
+        var accepted = await AcceptArtist("t-primary", "8", artistBefore.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var artist = await client.GetFromJsonAsync<JsonElement>("/api/v1/artists/t-primary");
+        Assert.Equal("Zed Primary", artist.GetProperty("name").GetString());
+        var reference = Assert.Single(artist.GetProperty("externalReferences").EnumerateArray(), r => r.GetProperty("source").GetString() == "sonovault");
+        Assert.Equal("123", reference.GetProperty("trackEvidence").GetProperty("track").GetProperty("beatportTrackId").GetString());
+        Assert.Equal("t-new-2", reference.GetProperty("trackEvidence").GetProperty("placementId").GetString());
+        Assert.Equal(3, factory.Count);
+
+        var other = await client.GetAsync("/api/v1/artists/t-other");
+        await ProblemAsync(await AcceptArtist("t-other", "8", other.Headers.ETag!), 409, "enrichment_identity_conflict");
+        Assert.Equal(3, factory.Count);
+        await ProblemAsync(await AcceptArtist("t-primary", "8", artistBefore.Headers.ETag!), 412, "enrichment_state_changed");
+
+        factory.ResponseJson = """{"id":10,"name":"Zed Primary"}""";
+        var addSecond = new HttpRequestMessage(HttpMethod.Post, "/api/v1/artists/t-primary/enrichment/sonovault/accept")
+        {
+            Content = JsonContent.Create(new { candidateId = "10", confirmed = true }),
+        };
+        addSecond.Headers.IfMatch.Add(accepted.Headers.ETag!);
+        var secondAccepted = await client.SendAsync(addSecond);
+        Assert.Equal(HttpStatusCode.OK, secondAccepted.StatusCode);
+        var remove = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/artists/t-primary/enrichment/sonovault/identities/8");
+        remove.Headers.IfMatch.Add(secondAccepted.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(remove)).StatusCode);
+        artist = await client.GetFromJsonAsync<JsonElement>("/api/v1/artists/t-primary");
+        Assert.Equal("Zed Primary", artist.GetProperty("name").GetString());
+        Assert.Equal("10", Assert.Single(artist.GetProperty("externalReferences").EnumerateArray()).GetProperty("externalId").GetString());
+        Assert.Equal(4, factory.Count);
+
+        var releaseBefore = await client.GetAsync("/api/v1/releases/t-new");
+        factory.ResponseJson = """{"id":9,"title":"Representative"}""";
+        var acceptRelease = new HttpRequestMessage(HttpMethod.Post, "/api/v1/releases/t-new/enrichment/sonovault/accept")
+        {
+            Content = JsonContent.Create(new { candidateId = "9", confirmed = true, evidenceId, releaseId = "t-new", placementId = "t-new-2" }),
+        };
+        acceptRelease.Headers.IfMatch.Add(releaseBefore.Headers.ETag!);
+        var releaseAccepted = await client.SendAsync(acceptRelease);
+        Assert.Equal(HttpStatusCode.OK, releaseAccepted.StatusCode);
+        var release = await client.GetFromJsonAsync<JsonElement>("/api/v1/releases/t-new");
+        var releaseReference = Assert.Single(release.GetProperty("externalReferences").EnumerateArray(), r => r.GetProperty("source").GetString() == "sonovault");
+        Assert.Equal("9", releaseReference.GetProperty("trackEvidence").GetProperty("candidateId").GetString());
+        Assert.Equal(5, factory.Count);
+        var removeRelease = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/releases/t-new/enrichment/sonovault/identities/9");
+        removeRelease.Headers.IfMatch.Add(releaseAccepted.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(removeRelease)).StatusCode);
+        release = await client.GetFromJsonAsync<JsonElement>("/api/v1/releases/t-new");
+        Assert.DoesNotContain(release.GetProperty("externalReferences").EnumerateArray(), r => r.GetProperty("source").GetString() == "sonovault");
+        Assert.Equal(5, factory.Count);
+    }
+
+    [Fact]
     public async Task LabelSonoVaultSearch_ExposesCursorAndFetchesOnlyTheRequestedPage()
     {
         await ImportSql(TrackFixture);

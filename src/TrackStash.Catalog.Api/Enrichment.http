@@ -13,6 +13,11 @@
 @catalogVersion = replace-with-lookup-query-catalogVersion
 @reviewETag = "replace-with-original-review-ETag"
 @beatportTrackId = 7
+@trackEvidenceId = replace-with-evidenceId-from-track-lookup
+@placementId = replace-with-catalog-placement-id
+@artistETag = "replace-with-current-artist-ETag"
+@releaseETag = "replace-with-current-release-ETag"
+@sonoVaultArtistId = 8
 @beatportReleaseId = 10
 @trackBatchId = replace-with-track-batch-review-id
 @trackBatchETag = "replace-with-original-track-batch-ETag"
@@ -21,6 +26,44 @@
 @artworkCandidate = replace-with-candidateId
 @artworkRevision = replace-with-candidate-revision
 @remoteVersion = replace-with-remote-inventory-version
+
+### Inspect a Beatport-linked track; no catalog writes, at most two SonoVault requests
+POST {{baseUrl}}/api/v1/enrichment/sonovault/tracks/beatport/{{beatportTrackId}}
+Authorization: Bearer {{catalogApiKey}}
+
+### Save an explicitly reviewed Artist identity and track evidence
+POST {{baseUrl}}/api/v1/artists/{{artistId}}/enrichment/sonovault/accept
+Authorization: Bearer {{catalogApiKey}}
+Content-Type: application/json
+If-Match: {{artistETag}}
+
+{"candidateId":"{{sonoVaultArtistId}}","confirmed":true,"evidenceId":"{{trackEvidenceId}}","releaseId":"{{releaseId}}","placementId":"{{placementId}}"}
+
+### Save a reviewed representative Release identity; it may not identify this edition
+POST {{baseUrl}}/api/v1/releases/{{releaseId}}/enrichment/sonovault/accept
+Authorization: Bearer {{catalogApiKey}}
+Content-Type: application/json
+If-Match: {{releaseETag}}
+
+{"candidateId":"{{sonoVaultReleaseId}}","confirmed":true,"evidenceId":"{{trackEvidenceId}}","releaseId":"{{releaseId}}","placementId":"{{placementId}}"}
+
+### Remove one identity; refresh the entity ETag after changes
+DELETE {{baseUrl}}/api/v1/artists/{{artistId}}/enrichment/sonovault/identities/{{sonoVaultArtistId}}
+Authorization: Bearer {{catalogApiKey}}
+If-Match: {{artistETag}}
+
+###
+DELETE {{baseUrl}}/api/v1/releases/{{releaseId}}/enrichment/sonovault/identities/{{sonoVaultReleaseId}}
+Authorization: Bearer {{catalogApiKey}}
+If-Match: {{releaseETag}}
+
+### Search for additional Artist or Release identities even when already linked
+POST {{baseUrl}}/api/v1/artists/{{artistId}}/enrichment/sonovault?byName=true
+Authorization: Bearer {{catalogApiKey}}
+
+###
+POST {{baseUrl}}/api/v1/releases/{{releaseId}}/enrichment/sonovault?byName=true
+Authorization: Bearer {{catalogApiKey}}
 
 ### Compare SonoVault label candidates
 POST {{baseUrl}}/api/v1/labels/{{labelId}}/enrichment/sonovault

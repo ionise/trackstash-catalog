@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using TrackStash.Core.Storage;
 
 namespace TrackStash.Catalog.Application;
@@ -5,11 +7,26 @@ namespace TrackStash.Catalog.Application;
 public sealed record ReleaseLabelDetail(string Id, string? Name, string? Role, bool IsPrimary);
 public sealed record ReleaseContributorDetail(string ArtistId, string? ArtistName, string? CreditedName,
     string Role, int? Position, string IdentityStatus);
+/// <summary>Source track evidence saved when accepting an identity.</summary>
+public sealed record SavedTrackIdentityEvidence(string CandidateId, DateTimeOffset RetrievedAt,
+    SonoVaultTrackIdentityEvidence Track, string CatalogReleaseId, string PlacementId, string PlacementVersion,
+    string RecordingId, string RecordingVersion, string? CatalogTitle, string? CatalogIsrc);
 public sealed record ReleaseReferenceDetail(string Source, string ExternalId, bool IsPrimary,
-    IReadOnlyList<EnrichmentExternalLink>? ExternalLinks = null)
+    IReadOnlyList<EnrichmentExternalLink>? ExternalLinks = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SavedTrackIdentityEvidence? TrackEvidence = null)
 {
-    internal static ReleaseReferenceDetail From(EntityReference reference) =>
-        new(reference.Source, reference.ExternalId, reference.IsPrimary, SonoVaultExternalLinks.Stored(reference));
+    internal static ReleaseReferenceDetail From(EntityReference reference)
+    {
+        SavedTrackIdentityEvidence? evidence = null;
+        if (reference.Source == "sonovault" && reference.PayloadJson is not null)
+        {
+            using var document = JsonDocument.Parse(reference.PayloadJson);
+            if (document.RootElement.TryGetProperty("TrackIdentityEvidence", out var storedEvidence))
+                evidence = storedEvidence.Deserialize<SavedTrackIdentityEvidence>()
+                    ?? throw new InvalidDataException("Stored track identity evidence is invalid.");
+        }
+        return new(reference.Source, reference.ExternalId, reference.IsPrimary, SonoVaultExternalLinks.Stored(reference), evidence);
+    }
 }
 public sealed record CatalogReleaseDetail(string Id, string? Title, string Version, string? CatalogNumber, string? Upc,
     string? PublishDate, string? NewReleaseDate, IReadOnlyList<ReleaseLabelDetail> Labels,

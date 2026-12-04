@@ -100,7 +100,7 @@ export interface CatalogArtist {
 }
 export interface ArtistDetail extends Omit<CatalogArtist, 'roles' | 'recordingCount' | 'coveredRecordingCount'> {
   sortName: string | null; version: string; aliases: string[]
-  externalReferences: { source: string; externalId: string; isPrimary: boolean }[]
+  externalReferences: { source: string; externalId: string; isPrimary: boolean; trackEvidence?: SavedTrackIdentityEvidence | null }[]
 }
 export interface ArtistAppearance {
   creditId: string; releaseId: string | null; releaseTitle: string | null
@@ -126,7 +126,7 @@ export interface ReleaseDetail {
   id: string; title: string | null; version: string; catalogNumber: string | null; upc: string | null
   publishDate: string | null; newReleaseDate: string | null
   labels: { id: string; name: string | null; role: string | null; isPrimary: boolean }[]
-  credits: ReleaseCredit[]; externalReferences: { source: string; externalId: string; isPrimary: boolean; externalLinks?: EnrichmentExternalLink[] }[]
+  credits: ReleaseCredit[]; externalReferences: { source: string; externalId: string; isPrimary: boolean; externalLinks?: EnrichmentExternalLink[]; trackEvidence?: SavedTrackIdentityEvidence | null }[]
   musicalMetadata?: CatalogMusicalMetadata | null
 }
 export interface ReleaseTrack {
@@ -147,6 +147,18 @@ export interface CatalogTrack {
   artistCredits: { role: string; scope: string; creditedName: string | null }[]
   genre?: string | null; subgenre?: string | null; bpm?: number | null; keyName?: string | null
   musicalMetadata?: CatalogMusicalMetadata | null
+}
+export interface SonoVaultTrackIdentityEvidence {
+  beatportTrackId: string; sonoVaultTrackId: string; beatportIdConfirmed: boolean
+  title: string | null; isrc: string | null
+  artists: { name: string; role: string; reference: { source: string; externalId: string } | null }[]
+  releases: { id: string; title: string; labelId: string | null; labelName: string | null }[]
+  links: EnrichmentExternalLink[]; retrievedAt: string; warnings: string[]; evidenceId: string | null
+}
+export interface SavedTrackIdentityEvidence {
+  candidateId: string; retrievedAt: string; track: SonoVaultTrackIdentityEvidence
+  catalogReleaseId: string; placementId: string; placementVersion: string
+  recordingId: string; recordingVersion: string; catalogTitle: string | null; catalogIsrc: string | null
 }
 export interface RecordingDetail {
   linkedCopyCount?: number
@@ -849,6 +861,10 @@ export function createCatalogClient(fetcher: typeof fetch = fetch) {
     tracks: async (id: string, page: number, signal?: AbortSignal): Promise<GroupPage<ReleaseTrack>> =>
       (await request(`/${encodeURIComponent(id)}/tracks?page=${page}&pageSize=25`, { signal }, 'releases')).json(),
   }
+  function versionEtag(version: string): string {
+    const bytes = new TextEncoder().encode(version)
+    return `"${btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))}"`
+  }
   const enrichmentClient = {
     removeLabel: async (id: string, candidateId: string, etag: string, signal?: AbortSignal): Promise<void> => {
       await request(`/${encodeURIComponent(id)}/enrichment/sonovault/identities/${encodeURIComponent(candidateId)}`, {
@@ -856,13 +872,26 @@ export function createCatalogClient(fetcher: typeof fetch = fetch) {
       }, 'labels')
     },
     acceptLabel: async (id: string, candidateId: string, version: string, signal?: AbortSignal): Promise<{ alreadyAccepted: boolean }> => {
-      const bytes = new TextEncoder().encode(version)
-      const etag = `"${btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))}"`
       return (await request(`/${encodeURIComponent(id)}/enrichment/sonovault/accept`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': etag },
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': versionEtag(version) },
         body: JSON.stringify({ candidateId, confirmed: true }), signal,
       }, 'labels')).json()
     },
+    acceptNamedIdentity: async (resource: 'artists' | 'releases', id: string, candidateId: string, version: string,
+      signal?: AbortSignal, evidence?: { evidenceId: string; releaseId: string; placementId: string }): Promise<{ changed: boolean; version: string }> =>
+      (await request(`/${encodeURIComponent(id)}/enrichment/sonovault/accept`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': versionEtag(version) },
+        body: JSON.stringify({ candidateId, confirmed: true, ...evidence }), signal,
+      }, resource)).json(),
+    removeNamedIdentity: async (resource: 'artists' | 'releases', id: string, candidateId: string, version: string,
+      signal?: AbortSignal): Promise<void> => {
+      await request(`/${encodeURIComponent(id)}/enrichment/sonovault/identities/${encodeURIComponent(candidateId)}`, {
+        method: 'DELETE', headers: { 'If-Match': versionEtag(version) }, signal,
+      }, resource)
+    },
+    trackIdentityEvidence: async (beatportId: string, signal?: AbortSignal): Promise<SonoVaultTrackIdentityEvidence> =>
+      (await request(`/sonovault/tracks/beatport/${encodeURIComponent(beatportId)}`,
+        { method: 'POST', signal }, 'enrichment')).json(),
     prepareBatch: async (id: string, candidateId: string, catalogVersion: string, signal?: AbortSignal,
       provider: 'sonovault' | 'beatport' = 'beatport', editionId: string | null = null): Promise<EnrichmentBatchReview> => {
       const response = await request(`/${encodeURIComponent(id)}/enrichment/${provider}/track-reviews`, {
@@ -899,6 +928,9 @@ export function createCatalogClient(fetcher: typeof fetch = fetch) {
     labelLookupByName: async (id: string, signal?: AbortSignal): Promise<EnrichmentLookup> =>
       (await request(`/${encodeURIComponent(id)}/enrichment/sonovault?byName=true`,
         { method: 'POST', signal }, 'labels')).json(),
+    namedLookupByName: async (resource: 'artists' | 'releases', id: string, signal?: AbortSignal): Promise<EnrichmentLookup> =>
+      (await request(`/${encodeURIComponent(id)}/enrichment/sonovault?byName=true`,
+        { method: 'POST', signal }, resource)).json(),
     labelLookupPage: async (id: string, cursor: string, signal?: AbortSignal, byName = false): Promise<EnrichmentLookup> =>
       (await request(`/${encodeURIComponent(id)}/enrichment/sonovault?${new URLSearchParams({ cursor, ...(byName ? { byName: 'true' } : {}) })}`,
         { method: 'POST', signal }, 'labels')).json(),

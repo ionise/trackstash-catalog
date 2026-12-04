@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using System.Diagnostics;
 
 namespace TrackStash.Catalog.Application;
 
@@ -21,13 +22,94 @@ public interface ISonoVaultLabelReleaseLookup
     Task<SonoVaultLabelReleasePage> GetLabelReleasesAsync(string candidateId, string? cursor, CancellationToken ct = default);
 }
 
+/// <summary>A Release reported by a provider track; it may not be the catalog edition.</summary>
+public sealed record SonoVaultTrackRelease(string Id, string Title, string? LabelId, string? LabelName);
+/// <summary>Track-link evidence, not an accepted Artist, Release or Recording identity.</summary>
+public sealed record SonoVaultTrackIdentityEvidence(
+    string BeatportTrackId, string SonoVaultTrackId, bool BeatportIdConfirmed,
+    string? Title, string? Isrc, IReadOnlyList<EnrichmentCredit> Artists,
+    IReadOnlyList<SonoVaultTrackRelease> Releases, IReadOnlyList<EnrichmentExternalLink> Links,
+    DateTimeOffset RetrievedAt, IReadOnlyList<string> Warnings, string? EvidenceId = null);
+public interface ISonoVaultTrackIdentityLookup
+{
+    Task<SonoVaultTrackIdentityEvidence> FindByBeatportAsync(string beatportTrackId, CancellationToken ct = default);
+}
+
+/// <summary>Spaces requests from this catalog instance within the SonoVault Starter rate limit.</summary>
+public sealed class SonoVaultRequestGate
+{
+    private readonly SemaphoreSlim mutex = new(1, 1);
+    private long lastRequest;
+
+    public async Task WaitAsync(CancellationToken ct)
+    {
+        await mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (lastRequest != 0)
+            {
+                var delay = TimeSpan.FromMilliseconds(1100) - Stopwatch.GetElapsedTime(lastRequest);
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+            lastRequest = Stopwatch.GetTimestamp();
+        }
+        finally { mutex.Release(); }
+    }
+}
+
 /// <summary>Read-only metadata lookups against the official SonoVault API, with no retries or catalog writes.</summary>
-public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey) : IEnrichmentProvider, ISonoVaultLabelReleaseLookup
+public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey, SonoVaultRequestGate? requestGate = null) : IEnrichmentProvider, ISonoVaultLabelReleaseLookup, ISonoVaultTrackIdentityLookup
 {
     public const string HttpClientName = "sonovault-enrichment";
     private const int MaximumResponseBytes = 1024 * 1024;
     public EnrichmentProviderDescriptor Descriptor { get; } = new("sonovault", "SonoVault",
         Array.AsReadOnly(new[] { EnrichmentEntityKind.Recording, EnrichmentEntityKind.Artist, EnrichmentEntityKind.Label, EnrichmentEntityKind.Release }));
+
+    public async Task<SonoVaultTrackIdentityEvidence> FindByBeatportAsync(string beatportTrackId, CancellationToken ct = default)
+    {
+        if (!long.TryParse(beatportTrackId, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ||
+            number <= 0 || beatportTrackId != number.ToString(CultureInfo.InvariantCulture))
+            throw new ArgumentException("The Beatport Track ID must be a positive integer.");
+        if (string.IsNullOrWhiteSpace(apiKey))
+            throw new SonoVaultLookupException("not_configured", "Set CatalogApi__SonoVaultApiKey on the catalog server.");
+        try
+        {
+            var (trackId, links) = await ReadTrackLinksAsync($"/v1/tracks/links?beatport_id={beatportTrackId}", ct).ConfigureAwait(false);
+            if (!links.Any(link => string.Equals(link.Source, "beatport", StringComparison.OrdinalIgnoreCase) && link.ExternalId == beatportTrackId))
+                return new(beatportTrackId, trackId, false, null, null, [], [], links, DateTimeOffset.UtcNow,
+                    ["SonoVault did not return the requested Beatport ID in its links. No track details were fetched."]);
+            using var document = await ReadAsync($"/v1/tracks/{trackId}", ct).ConfigureAwait(false)
+                ?? throw new SonoVaultLookupException("upstream_failed", "SonoVault did not find the linked Track.", HttpStatusCode.NotFound);
+            var track = document.RootElement;
+            if (PositiveId(track.GetProperty("id")) != trackId)
+                throw new SonoVaultLookupException("invalid_response", "SonoVault returned a different Track than requested.");
+            var query = new EnrichmentQuery(EnrichmentEntityKind.Recording, "", "", null, null, [], null, null, null, null, null, [],
+                LookupCandidateId: trackId);
+            var candidate = Map(track, query, EnrichmentMatchBasis.ExternalReference, DateTimeOffset.UtcNow);
+            var releases = track.TryGetProperty("releases", out var rows) && rows.ValueKind == JsonValueKind.Array
+                ? rows.EnumerateArray().Select(row =>
+                {
+                    var id = PositiveId(row.GetProperty("id"));
+                    var title = Text(row, "title");
+                    if (string.IsNullOrWhiteSpace(title))
+                        throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid Track release.");
+                    return new SonoVaultTrackRelease(id, title, ProviderLabelId(row), ProviderLabel(row));
+                }).ToArray()
+                : [];
+            if (releases.Length > 100)
+                throw new SonoVaultLookupException("invalid_response", "SonoVault returned too many Track releases.");
+            return new(beatportTrackId, trackId, true, candidate.Metadata.Name, candidate.Metadata.Isrc,
+                candidate.Metadata.Credits ?? [], releases, links, DateTimeOffset.UtcNow,
+                ["SonoVault's reported Release is representative and may differ from the catalog edition or compilation.",
+                 "Provider Artist credits and names are evidence, not proof of canonical identity."]);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        { throw new SonoVaultLookupException("timeout", "SonoVault lookup timed out. No automatic retry.", inner: ex); }
+        catch (HttpRequestException ex)
+        { throw new SonoVaultLookupException("unavailable", "SonoVault could not be reached. No automatic retry.", inner: ex); }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
+        { throw new SonoVaultLookupException("invalid_response", "SonoVault returned an invalid metadata response.", inner: ex); }
+    }
 
     public async Task<SonoVaultLabelReleasePage> GetLabelReleasesAsync(string candidateId, string? cursor, CancellationToken ct = default)
     {
@@ -84,14 +166,14 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
         var ids = query.ExternalReferences.Where(r => r.Source == "sonovault").Select(r => r.ExternalId).Distinct().ToArray();
         if (query.LookupByName)
         {
-            if (query.EntityKind != EnrichmentEntityKind.Label || query.LookupCandidateId is not null)
-                throw new ArgumentException("Name search is only supported for SonoVault Labels.");
+            if (query.EntityKind == EnrichmentEntityKind.Recording || query.LookupCandidateId is not null)
+                throw new ArgumentException("Name search requires an Artist, Release or Label without a selected candidate.");
             ids = [];
         }
         if (query.LookupCandidateId is not null)
         {
-            if (query.EntityKind is not (EnrichmentEntityKind.Release or EnrichmentEntityKind.Recording or EnrichmentEntityKind.Label))
-                throw new ArgumentException("Candidate selection is only supported for Releases, Recordings and Labels.");
+            if (query.EntityKind is not (EnrichmentEntityKind.Release or EnrichmentEntityKind.Recording or EnrichmentEntityKind.Label or EnrichmentEntityKind.Artist))
+                throw new ArgumentException("Candidate selection is not supported for this entity.");
             ids = [query.LookupCandidateId];
         }
         if (ids.Length > 1) throw new ArgumentException("Choose one SonoVault entity identity before lookup.");
@@ -221,6 +303,7 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
 
     private async Task<JsonDocument?> ReadAsync(string path, CancellationToken ct)
     {
+        if (requestGate is not null) await requestGate.WaitAsync(ct).ConfigureAwait(false);
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("https://api.sonovault.now" + path));
         request.Headers.Add("x-api-key", apiKey);
         request.Headers.Accept.ParseAdd("application/json");
@@ -253,16 +336,23 @@ public sealed class SonoVaultEnrichmentProvider(HttpClient http, string? apiKey)
 
     private async Task<IReadOnlyList<EnrichmentExternalLink>> FindTrackLinksAsync(string id, CancellationToken ct)
     {
-        using var document = await ReadAsync($"/v1/tracks/links?id={id}", ct).ConfigureAwait(false)
+        var (trackId, links) = await ReadTrackLinksAsync($"/v1/tracks/links?id={id}", ct).ConfigureAwait(false);
+        if (trackId != id)
+            throw new SonoVaultLookupException("invalid_response", "SonoVault platform links identify a different track.");
+        return links;
+    }
+
+    private async Task<(string TrackId, IReadOnlyList<EnrichmentExternalLink> Links)> ReadTrackLinksAsync(string path, CancellationToken ct)
+    {
+        using var document = await ReadAsync(path, ct).ConfigureAwait(false)
             ?? throw new SonoVaultLookupException("invalid_response", "SonoVault returned no platform-link response for the selected track.");
         var root = document.RootElement;
-        if (PositiveId(root.GetProperty("track_id")) != id)
-            throw new SonoVaultLookupException("invalid_response", "SonoVault platform links identify a different track.");
+        var trackId = PositiveId(root.GetProperty("track_id"));
         var links = root.GetProperty("links").EnumerateArray().Select(link => new EnrichmentExternalLink(
             Text(link, "source")!, Text(link, "external_id")!, Text(link, "url")!)).ToArray();
         if (links.Length > 100 || links.Any(link => !SonoVaultExternalLinks.Valid(link)))
             throw new SonoVaultLookupException("invalid_response", "SonoVault returned invalid public platform links.");
-        return links.Distinct().ToArray();
+        return (trackId, links.Distinct().ToArray());
     }
 
     private static EnrichmentCandidate MapRelease(JsonElement release, EnrichmentQuery query,

@@ -9,11 +9,11 @@ export function RecordingEnrichment({ id, onApplied }: { id: string; onApplied?:
   return <EntityEnrichment key={id} id={id} resource="recordings" onApplied={onApplied} />
 }
 
-export function NamedEntityEnrichment({ id, resource, onApplied, labelIdentityCount = 0 }: { id: string; resource: 'artists' | 'labels' | 'releases'; onApplied?: () => void; labelIdentityCount?: number }) {
-  return <EntityEnrichment key={`${resource}:${id}`} id={id} resource={resource} onApplied={onApplied} labelIdentityCount={labelIdentityCount} />
+export function NamedEntityEnrichment({ id, resource, onApplied, identityCount = 0 }: { id: string; resource: 'artists' | 'labels' | 'releases'; onApplied?: () => void; identityCount?: number }) {
+  return <EntityEnrichment key={`${resource}:${id}`} id={id} resource={resource} onApplied={onApplied} identityCount={identityCount} />
 }
 
-function EntityEnrichment({ id, resource, onApplied, labelIdentityCount = 0 }: { id: string; resource: 'recordings' | 'artists' | 'labels' | 'releases'; onApplied?: () => void; labelIdentityCount?: number }) {
+function EntityEnrichment({ id, resource, onApplied, identityCount = 0 }: { id: string; resource: 'recordings' | 'artists' | 'labels' | 'releases'; onApplied?: () => void; identityCount?: number }) {
   const entityName = resource === 'recordings' ? 'Recording' : resource === 'artists' ? 'Artist' : resource === 'releases' ? 'Release' : 'Label'
   const [provider, setProvider] = useState<'sonovault' | 'beatport'>('sonovault')
   const providerName = provider === 'beatport' ? 'Beatport' : 'SonoVault'
@@ -40,8 +40,9 @@ function EntityEnrichment({ id, resource, onApplied, labelIdentityCount = 0 }: {
     if (candidateId === undefined) { setResult(undefined); consumedCursors.current.clear() }
     try {
       const data = candidateId === undefined
-        ? resource === 'labels' && (byName || labelIdentityCount > 1)
-          ? await enrichmentClient.labelLookupByName(id, controller.signal)
+        ? provider === 'sonovault' && (byName || identityCount > 1) && resource !== 'recordings'
+          ? resource === 'labels' ? await enrichmentClient.labelLookupByName(id, controller.signal)
+            : await enrichmentClient.namedLookupByName(resource, id, controller.signal)
           : await enrichmentClient.lookup(resource, id, controller.signal, provider)
         : await enrichmentClient.releaseCandidate(id, candidateId, editionId, controller.signal, provider)
       if (!controller.signal.aborted) setResult(data)
@@ -121,6 +122,23 @@ function EntityEnrichment({ id, resource, onApplied, labelIdentityCount = 0 }: {
         setError(`${failure instanceof Error ? failure.message : 'The identity could not be saved.'} If the connection failed, reload the label before retrying.`)
         void logout(failure)
       }
+    } finally {
+      if (!controller.signal.aborted) { pending.current = undefined; setBusy(false) }
+    }
+  }
+  async function acceptNamed(candidateId: string) {
+    if (pending.current || !result || (resource !== 'artists' && resource !== 'releases')) return
+    const controller = new AbortController()
+    pending.current = controller; setBusy(true); setError(''); setSuccess('')
+    try {
+      const outcome = await enrichmentClient.acceptNamedIdentity(resource, id, candidateId, result.query.catalogVersion, controller.signal)
+      if (!controller.signal.aborted) {
+        setSuccess(outcome.changed ? 'SonoVault identity saved; existing details were preserved.' : 'This SonoVault identity is already linked.')
+        setResult(undefined)
+        onApplied?.()
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) { setError(failure instanceof Error ? failure.message : 'The identity could not be saved.'); void logout(failure) }
     } finally {
       if (!controller.signal.aborted) { pending.current = undefined; setBusy(false) }
     }
@@ -243,7 +261,7 @@ function EntityEnrichment({ id, resource, onApplied, labelIdentityCount = 0 }: {
     <Alert severity="info">{(resource === 'recordings' || resource === 'releases')
       ? `Lookups do not change this ${entityName}. Applying a candidate fetches its latest details and updates available fields and provider identity, including replacing existing values; preferred classification is unchanged.${resource === 'releases' ? ` Confidently matched recordings are also updated, including on other releases. Ambiguous tracks are skipped. ${provider === 'beatport' ? 'Available Beatport artwork is attached without replacing the preferred image.' : 'SonoVault does not provide artwork.'}` : ''} Choose detailed review to select individual fields instead.`
       : resource === 'labels' ? 'Compare candidates carefully: matching names do not prove identity. Save only the correct SonoVault identity; your label name and other details are preserved.'
-      : `Read-only pilot: compare ${providerName} candidates with this ${entityName}. Nothing is saved or applied.`} {provider === 'sonovault' ? 'Each lookup/review click may use one API request; there are no automatic retries.' : resource === 'recordings'
+      : 'Compare candidates carefully: matching names do not prove identity. Saving an identity preserves your existing Artist details.'} {provider === 'sonovault' ? 'Each lookup/review click may use one API request; there are no automatic retries.' : resource === 'recordings'
         ? 'Beatport uses one caching-broker call per Recording lookup/review. Duration is evidence only; no automatic retries.'
         : 'Beatport uses the caching broker: one search call or two detail/review calls (Release and tracks). Artwork is attached separately using the artwork manager.'}</Alert>
     {provider === 'sonovault' && (resource === 'recordings' || resource === 'releases') && <Alert severity="info">
@@ -251,7 +269,7 @@ function EntityEnrichment({ id, resource, onApplied, labelIdentityCount = 0 }: {
       Applying external links also accepts the SonoVault identity. Release links may describe different editions; they do not accept those editions as catalog identities.
     </Alert>}
     <Button variant="outlined" disabled={busy} onClick={() => void lookup()} sx={{ alignSelf: 'flex-start' }}>Find enrichment on {providerName}</Button>
-    {resource === 'labels' && labelIdentityCount === 1 && <Button variant="outlined" disabled={busy}
+    {resource !== 'recordings' && provider === 'sonovault' && identityCount === 1 && <Button variant="outlined" disabled={busy}
       onClick={() => void lookup(undefined, undefined, true)} sx={{ alignSelf: 'flex-start' }}>Find additional SonoVault identities</Button>}
     {busy && <LinearProgress aria-label={`Looking up ${providerName} metadata`} />}
     {error && <Alert severity="error">{error}</Alert>}
@@ -314,6 +332,10 @@ function EntityEnrichment({ id, resource, onApplied, labelIdentityCount = 0 }: {
           {resource === 'labels' && <Button variant="contained" disabled={busy}
             onClick={() => void acceptLabel(candidate.candidateId)} sx={{ alignSelf: 'flex-start' }}>
             Save SonoVault identity {candidate.candidateId}
+          </Button>}
+          {(resource === 'artists' || resource === 'releases') && provider === 'sonovault' && <Button variant="outlined" disabled={busy}
+            onClick={() => void acceptNamed(candidate.candidateId)} sx={{ alignSelf: 'flex-start' }}>
+            Save SonoVault identity {candidate.candidateId} only
           </Button>}
           {(resource === 'recordings' || resource === 'releases') && <Button variant="contained"
             disabled={busy} onClick={() => void applyCandidate(candidate.candidateId, candidate.editionId)} sx={{ alignSelf: 'flex-start' }}>

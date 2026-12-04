@@ -7,11 +7,78 @@ namespace TrackStash.Catalog.Tests;
 
 public sealed class SonoVaultEnrichmentProviderTests
 {
+    [Fact]
+    public async Task Request_gate_spaces_calls_and_cancelled_wait_does_not_block_following_calls()
+    {
+        var gate = new SonoVaultRequestGate();
+        await gate.WaitAsync(CancellationToken.None);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = gate.WaitAsync(cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await cancelled);
+        await gate.WaitAsync(CancellationToken.None);
+        Assert.True(elapsed.Elapsed >= TimeSpan.FromSeconds(1));
+    }
+
     private const string Track = """
         {"id":7,"title":"Example","isrc":"GBTEST000001","bpm":123.45,"duration":240,
          "key_alphanumeric":"10B","genre":["House"],"releases":[{"label":{"name":"Not a recording label"}}],
          "artists":[{"id":42,"name":"Act","is_primary":true},{"id":43,"name":"Remixer","is_remixer":true}]}
         """;
+    [Fact]
+    public async Task Beatport_track_evidence_reports_artists_and_representative_release_without_assigning_identities()
+    {
+        var track = Track.Replace("""{"label":{"name":"Not a recording label"}}""",
+            """{"id":8,"title":"Example EP","label":{"id":3,"name":"Label"}}""");
+        var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = Json(track) })
+        {
+            LinksRespond = request =>
+            {
+                Assert.Equal("/v1/tracks/links?beatport_id=123", request.RequestUri!.PathAndQuery);
+                return new(HttpStatusCode.OK) { Content = Json("""
+                    {"track_id":7,"links":[{"source":"beatport","external_id":"123","url":"https://www.beatport.com/track/-/123"}]}
+                    """) };
+            }
+        };
+        using var http = new HttpClient(handler);
+        var result = await new SonoVaultEnrichmentProvider(http, "test-key").FindByBeatportAsync("123");
+        Assert.True(result.BeatportIdConfirmed);
+        Assert.Equal("7", result.SonoVaultTrackId);
+        Assert.Equal("GBTEST000001", result.Isrc);
+        Assert.Contains(result.Artists, credit => credit.Name == "Act" && credit.Reference!.ExternalId == "42");
+        Assert.Equal(new SonoVaultTrackRelease("8", "Example EP", "3", "Label"), Assert.Single(result.Releases));
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task Beatport_track_mismatch_returns_warning_without_fetching_track()
+    {
+        var handler = new Handler(_ => throw new InvalidOperationException("Must not fetch track"))
+        {
+            LinksRespond = _ => new(HttpStatusCode.OK) { Content = Json("""
+                {"track_id":7,"links":[{"source":"beatport","external_id":"124","url":"https://www.beatport.com/track/-/124"}]}
+                """) }
+        };
+        using var http = new HttpClient(handler);
+        var result = await new SonoVaultEnrichmentProvider(http, "test-key").FindByBeatportAsync("123");
+        Assert.False(result.BeatportIdConfirmed);
+        Assert.Empty(result.Artists);
+        Assert.Contains(result.Warnings, warning => warning.Contains("requested Beatport ID"));
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Fact]
+    public async Task Beatport_track_lookup_stops_on_quota_error()
+    {
+        var handler = new Handler(_ => throw new InvalidOperationException("Must not fetch track"))
+        { LinksRespond = _ => new(HttpStatusCode.TooManyRequests) };
+        using var http = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<SonoVaultLookupException>(() =>
+            new SonoVaultEnrichmentProvider(http, "test-key").FindByBeatportAsync("123"));
+        Assert.Equal("rate_limited", error.Code);
+        Assert.Equal(1, handler.Count);
+    }
     [Fact]
     public async Task Selected_track_fetches_authenticated_links_and_preserves_their_reported_urls_without_accepting_ids()
     {

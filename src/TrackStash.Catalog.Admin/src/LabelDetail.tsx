@@ -212,7 +212,7 @@ export function LabelDetail() {
     <Stack spacing={3} sx={{ minWidth: 0 }}>
     <SonoVaultIdentity key={record.id} record={record} />
     <NamedEntityEnrichment id={record.id} resource="labels" onApplied={refresh}
-      labelIdentityCount={record.externalReferences?.filter(reference => reference.source === 'sonovault').length ?? 0} />
+      identityCount={record.externalReferences?.filter(reference => reference.source === 'sonovault').length ?? 0} />
     <Box component="section" aria-label="Artwork gallery">{gallery}</Box>
     <Box component="section" aria-label="Personal notes">
       <Typography variant="h6" component="h2" gutterBottom>Personal notes</Typography>

@@ -17,9 +17,10 @@ public sealed record ReleaseLabelResponse(string Id, string? Name, string? Role,
 /// <summary>A credited Artist in a release or placement scope; credited spelling may differ from the canonical name.</summary>
 public sealed record ReleaseCreditResponse(string ArtistId, string? ArtistName, string? CreditedName, string Role,
     int? Position, string IdentityStatus);
-/// <summary>A public provider identity; no cached payload is exposed.</summary>
+/// <summary>A public provider identity and optional, explicitly saved track evidence.</summary>
 public sealed record ReleaseReferenceResponse(string Source, string ExternalId, bool IsPrimary,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<EnrichmentExternalLink>? ExternalLinks = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<EnrichmentExternalLink>? ExternalLinks = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SavedTrackIdentityEvidence? TrackEvidence = null);
 /// <summary>Canonical release metadata, label links and release-level credits.</summary>
 public sealed record ReleaseResponse(string Id, string? Title, string Version, string? CatalogNumber, string? Upc, string? PublishDate,
     string? NewReleaseDate, IReadOnlyList<ReleaseLabelResponse> Labels, IReadOnlyList<ReleaseCreditResponse> Credits,
@@ -74,7 +75,7 @@ internal static class ReleaseEndpoints
             result.Total, result.Page, result.PageSize));
     }
     private static ReleaseCreditResponse Credit(ReleaseContributorDetail c) => new(c.ArtistId, c.ArtistName, c.CreditedName, c.Role, c.Position, c.IdentityStatus);
-    private static ReleaseReferenceResponse Reference(ReleaseReferenceDetail r) => new(r.Source, r.ExternalId, r.IsPrimary, r.ExternalLinks);
+    private static ReleaseReferenceResponse Reference(ReleaseReferenceDetail r) => new(r.Source, r.ExternalId, r.IsPrimary, r.ExternalLinks, r.TrackEvidence);
     private static async Task<IResult> Get(string id, HttpContext context, IReleaseService service, CancellationToken ct)
     {
         var result = await service.GetAsync(id, ct) ?? throw new ApiRequestException(404, "release_not_found", "Catalog release was not found.");

@@ -15,6 +15,9 @@ public sealed record ApplyEnrichmentBatchRequest(IReadOnlyList<EnrichmentBatchSe
 public sealed record CreateEnrichmentBatchRequest(string CandidateId, string CatalogVersion, string? EditionId = null);
 /// <summary>Explicitly accept a SonoVault label identity after comparing candidates.</summary>
 public sealed record AcceptLabelSonoVaultRequest(string CandidateId, bool Confirmed);
+/// <summary>Accept an Artist or Release identity, optionally preserving server-frozen track evidence.</summary>
+public sealed record AcceptNamedSonoVaultRequest(string CandidateId, bool Confirmed, string? EvidenceId = null,
+    string? ReleaseId = null, string? PlacementId = null);
 /// <summary>One read-only page of Releases reported for a SonoVault Label candidate.</summary>
 public sealed record LabelCandidateReleasePage(string LabelId, string CatalogVersion, string CandidateId,
     IReadOnlyList<SonoVaultLabelRelease> Items, string? NextCursor, DateTimeOffset RetrievedAt);
@@ -139,6 +142,62 @@ internal static class EnrichmentEndpoints
     public static void MapEnrichment(this WebApplication app)
     {
         MapReviews(app);
+        app.MapPost("/api/v1/enrichment/sonovault/tracks/beatport/{beatportTrackId}",
+            async (string beatportTrackId, HttpContext context, ISonoVaultTrackIdentityLookup provider,
+                SonoVaultTrackEvidenceStore evidenceStore, CancellationToken ct) =>
+            {
+                if (!long.TryParse(beatportTrackId, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ||
+                    number <= 0 || beatportTrackId != number.ToString(CultureInfo.InvariantCulture))
+                    throw new ApiRequestException(400, "validation_failed", "The Beatport Track ID must be a positive integer.");
+                context.Response.Headers.CacheControl = "no-store";
+                var evidence = await provider.FindByBeatportAsync(beatportTrackId, ct);
+                return TypedResults.Ok(evidence.BeatportIdConfirmed ? evidence with { EvidenceId = evidenceStore.Add(evidence) } : evidence);
+            }).WithName("LookupSonoVaultTrackIdentityEvidence").WithTags("Enrichment")
+            .WithSummary("Inspect SonoVault Artist and Release evidence for a Beatport Track")
+            .WithDescription("At most two provider requests. The returned Release is representative, not proof of a catalog edition. No identities or metadata are saved.")
+            .Produces<SonoVaultTrackIdentityEvidence>().ProducesProblem(400).ProducesProblem(404)
+            .ProducesProblem(429).ProducesProblem(502).ProducesProblem(503).ProducesProblem(504);
+        foreach (var (resource, kind) in new[] { ("artists", EnrichmentEntityKind.Artist), ("releases", EnrichmentEntityKind.Release) })
+        {
+            app.MapPost($"/api/v1/{resource}/{{id}}/enrichment/sonovault/accept",
+                async (string id, HttpContext context, INamedSonoVaultIdentityService service, CancellationToken ct) =>
+                {
+                    var version = LabelRequests.ExpectedVersion(context.Request);
+                    var fields = await LabelRequests.FieldsAsync(context.Request, "application/json", ct,
+                        ["candidateId", "confirmed", "evidenceId", "releaseId", "placementId"]);
+                    if (!fields.TryGetValue("candidateId", out var candidate) || candidate.ValueKind != JsonValueKind.String ||
+                        !fields.TryGetValue("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.True)
+                        throw new ApiRequestException(400, "validation_failed", "A candidateId and explicit confirmation are required.");
+                    var selectionFields = new[] { "evidenceId", "releaseId", "placementId" };
+                    var supplied = selectionFields.Count(fields.ContainsKey);
+                    if (supplied is not (0 or 3) || supplied == 3 && selectionFields.Any(key =>
+                            fields[key].ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(fields[key].GetString())))
+                        throw new ApiRequestException(400, "validation_failed", "Supply all three track evidence fields or none.");
+                    var selection = supplied == 0 ? null : new IdentityTrackEvidenceSelection(
+                        fields["evidenceId"].GetString()!, fields["releaseId"].GetString()!, fields["placementId"].GetString()!);
+                    var result = await service.ChangeAsync(kind, id, version, candidate.GetString()!, true, selection, ct);
+                    context.Response.Headers.CacheControl = "no-store";
+                    context.Response.Headers.ETag = LabelRequests.ETag(result.Version);
+                    return TypedResults.Ok(result);
+                }).WithName($"Accept{kind}SonoVaultIdentity").WithTags("Enrichment")
+                .WithSummary($"Accept a SonoVault {kind} identity")
+                .WithDescription("Requires If-Match and confirmation. Fetches the candidate once, checks identity ownership and preserves other fields.")
+                .Accepts<AcceptNamedSonoVaultRequest>("application/json").Produces<NamedSonoVaultIdentityOutcome>()
+                .ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(412).ProducesProblem(428)
+                .ProducesProblem(429).ProducesProblem(502).ProducesProblem(503).ProducesProblem(504);
+            app.MapDelete($"/api/v1/{resource}/{{id}}/enrichment/sonovault/identities/{{candidateId}}",
+                async (string id, string candidateId, HttpContext context, INamedSonoVaultIdentityService service, CancellationToken ct) =>
+                {
+                    var result = await service.ChangeAsync(kind, id, LabelRequests.ExpectedVersion(context.Request), candidateId, false, ct: ct);
+                    context.Response.Headers.CacheControl = "no-store";
+                    context.Response.Headers.ETag = LabelRequests.ETag(result.Version);
+                    return TypedResults.Ok(result);
+                }).WithName($"Remove{kind}SonoVaultIdentity").WithTags("Enrichment")
+                .WithSummary($"Remove a SonoVault {kind} identity")
+                .WithDescription("Requires If-Match. Removes one identity without a provider request or changes to metadata.")
+                .Produces<NamedSonoVaultIdentityOutcome>().ProducesProblem(400).ProducesProblem(404)
+                .ProducesProblem(409).ProducesProblem(412).ProducesProblem(428);
+        }
         app.MapDelete("/api/v1/labels/{id}/enrichment/sonovault/identities/{candidateId}",
             async (string id, string candidateId, HttpContext context, ILabelSonoVaultService service, CancellationToken ct) =>
             {
@@ -230,9 +289,9 @@ internal static class EnrichmentEndpoints
                     if (context.Request.Query.TryGetValue("cursor", out var cursors) && cursors.Count != 1)
                         throw new ApiRequestException(400, "validation_failed", "Supply at most one cursor.");
                     if (context.Request.Query.TryGetValue("byName", out var byNameValues) &&
-                        (kind != EnrichmentEntityKind.Label || byNameValues.Count != 1 ||
+                        (byNameValues.Count != 1 ||
                          !bool.TryParse(byNameValues[0], out _)))
-                        throw new ApiRequestException(400, "validation_failed", "byName must be a single boolean for Label lookup.");
+                        throw new ApiRequestException(400, "validation_failed", "byName must be a single boolean.");
                     var byName = context.Request.Query.TryGetValue("byName", out var byNameQuery) &&
                         bool.Parse(byNameQuery[0]!);
                     context.Response.Headers.CacheControl = "no-store";
@@ -241,7 +300,7 @@ internal static class EnrichmentEndpoints
                 })
                 .WithName($"Lookup{kind}SonoVaultEnrichment").WithTags("Enrichment")
                 .WithSummary($"Explicitly look up SonoVault metadata for a canonical {kind} without modifying it")
-                .WithDescription("Uses the catalog name and provider identities, never private profile notes. At most one provider request; Label searches may use byName=true and the previous nextCursor as cursor. No accepted links or saved metadata.")
+                .WithDescription("Uses the catalog name and provider identities, never private profile notes. At most one provider request; byName=true searches instead of following a stored ID. Label searches may use the previous nextCursor as cursor. No accepted links or saved metadata.")
                 .Produces<EnrichmentLookup>().ProducesProblem(400).ProducesProblem(404)
                 .ProducesProblem(429).ProducesProblem(502).ProducesProblem(503).ProducesProblem(504);
         }
